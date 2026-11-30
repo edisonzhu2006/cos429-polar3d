@@ -12,9 +12,14 @@ from pathlib import Path
 import numpy as np
 
 from polar3d.io import aolp_to_rgb, load_angle_stack, load_image, normals_to_rgb, save_image
-from polar3d.polarization import aolp, collapse_channels, dolp, fit_stokes
-from polar3d.sfp import (angular_error_deg, disambiguate_convex, disambiguate_with_reference,
-                         frankot_chellappa, normals_from_angles, zenith_from_diffuse_dolp)
+from polar3d.polarization import collapse_channels, fit_stokes
+from polar3d.sfp import angular_error_deg, run_sfp
+
+
+def load_mask(cap: Path, S0: np.ndarray, max_side: int | None) -> np.ndarray:
+    if (cap / "mask.png").exists():
+        return load_image(cap / "mask.png", linearize=False, max_side=max_side)[..., 0] > 0.5
+    return S0 > 0.05 * S0.max()
 
 
 def main():
@@ -24,7 +29,7 @@ def main():
     ap.add_argument("--ior", type=float, default=1.5, help="refractive index (1.4-1.6 for most plastics)")
     ap.add_argument("--reflection", choices=["diffuse", "specular"], default="diffuse")
     ap.add_argument("--channel", choices=["mean", "green"], default="mean")
-    ap.add_argument("--ref-normals", help=".npy (H,W,3) OpenCV-frame normals to resolve the pi ambiguity, e.g. from the NeRF")
+    ap.add_argument("--ref-normals", help=".npy (H,W,3) OpenCV-frame normals to resolve the pi ambiguity, e.g. from the NeRF or VGGT")
     ap.add_argument("--max-side", type=int, default=1024)
     ap.add_argument("--no-linearize", action="store_true", help="inputs are already linear (raw/TIFF)")
     args = ap.parse_args()
@@ -35,25 +40,10 @@ def main():
 
     imgs, angles = load_angle_stack(cap, linearize=not args.no_linearize, max_side=args.max_side)
     S = collapse_channels(fit_stokes(imgs, angles), args.channel)
-    phi, rho = aolp(S), dolp(S)
-
-    if (cap / "mask.png").exists():
-        mask = load_image(cap / "mask.png", linearize=False, max_side=args.max_side)[..., 0] > 0.5
-    else:
-        mask = S[0] > 0.05 * S[0].max()
-
-    if args.ref_normals:
-        az = disambiguate_with_reference(phi, np.load(args.ref_normals), args.reflection)
-    else:
-        az = disambiguate_convex(phi, mask, args.reflection)
-    if args.reflection == "diffuse":
-        zen = zenith_from_diffuse_dolp(rho, args.ior)
-    else:
-        # specular DoLP is not invertible without extra info; use a fixed guess and let the NeRF fix it
-        zen = np.full_like(rho, np.radians(45.0))
-    n = normals_from_angles(az, zen)
-    n[~mask] = 0.0
-    z = frankot_chellappa(n, mask)
+    mask = load_mask(cap, S[0], args.max_side)
+    ref = np.load(args.ref_normals) if args.ref_normals else None
+    r = run_sfp(S, mask, args.ior, args.reflection, ref)
+    n, z, phi, rho = r["normals"], r["depth"], r["aolp"], r["dolp"]
 
     save_image(out / "s0.png", S[0] / max(S[0].max(), 1e-6))
     save_image(out / "dolp.png", rho / max(rho[mask].max(), 1e-6))

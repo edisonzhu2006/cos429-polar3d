@@ -97,6 +97,26 @@ def frankot_chellappa(normals: np.ndarray, mask: np.ndarray | None = None, pad: 
     return z
 
 
+def run_sfp(S: np.ndarray, mask: np.ndarray, ior: float = 1.5, reflection: str = "diffuse",
+            ref_normals: np.ndarray | None = None) -> dict:
+    """Grayscale Stokes (3, H, W) -> dict(aolp, dolp, azimuth, normals, depth)."""
+    from .polarization import aolp, dolp
+
+    phi, rho = aolp(S), dolp(S)
+    if ref_normals is not None:
+        az = disambiguate_with_reference(phi, ref_normals, reflection)
+    else:
+        az = disambiguate_convex(phi, mask, reflection)
+    if reflection == "diffuse":
+        zen = zenith_from_diffuse_dolp(rho, ior)
+    else:
+        # specular DoLP is not invertible without extra info; fixed guess, refine with NeRF/VGGT
+        zen = np.full_like(rho, np.radians(45.0))
+    n = normals_from_angles(az, zen)
+    n[~mask] = 0.0
+    return {"aolp": phi, "dolp": rho, "azimuth": az, "normals": n, "depth": frankot_chellappa(n, mask)}
+
+
 def angular_error_deg(n_pred: np.ndarray, n_gt: np.ndarray, mask: np.ndarray | None = None) -> float:
     """Mean angular error between two normal maps, in degrees."""
     cos = np.clip(np.sum(n_pred * n_gt, axis=-1), -1.0, 1.0)

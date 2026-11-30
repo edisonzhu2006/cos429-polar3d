@@ -32,6 +32,9 @@ pytest
 python scripts/make_synthetic.py --out data/synthetic_sphere
 python scripts/rgb_sfp.py --captures data/synthetic_sphere --out outputs/sphere_sfp
 
+# Pipeline B vs VGGT vs GT (needs: uv pip install -e ".[vggt]"; ~5 GB weights on first run)
+cd scripts && python vggt_compare.py --captures ../data/synthetic_sphere --out ../outputs/sphere_vggt && cd ..
+
 # Pipeline B on a real capture: 4 photos, polarizer at 0/45/90/135 deg, tripod
 python scripts/rgb_sfp.py --captures data/mug_front --ior 1.5
 
@@ -48,8 +51,10 @@ polar3d/
   sfp.py            diffuse/specular DoLP models, zenith inversion, pi-ambiguity, Frankot-Chellappa
   synthetic.py      synthetic polarized sphere with ground truth
   io.py             loading angle stacks, visualizations
+  eval.py           normal/depth metrics (scale-shift aligned), normals from point maps
+  vggt_runner.py    VGGT-1B single-image depth/normals, resampled to the input grid
   nerf/             minimal NeRF + density normals + AoLP loss + dataset loader
-scripts/            make_synthetic.py, rgb_sfp.py, train_nerf.py
+scripts/            make_synthetic.py, rgb_sfp.py, vggt_compare.py, train_nerf.py
 tests/              physics round-trips, sphere end-to-end, NeRF gradient check
 data/               captures (gitignored)
 ```
