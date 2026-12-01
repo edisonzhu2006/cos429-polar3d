@@ -1,21 +1,19 @@
-# Polarization-Guided 3D Reconstruction (COS 429)
+# Polarization-Guided 3D Reconstruction of Transparent Objects (COS 429)
 
-Light reflected off a surface becomes partially linearly polarized, and the
-angle of that polarization (AoLP) encodes the surface normal's azimuth while
-the degree (DoLP) encodes its zenith. This project uses that signal to improve
-3D reconstruction in two ways:
+Glass breaks 3D foundation models: in an RGB photo a transparent object mostly
+shows the background. Polarization still sees the glass surface. We ask:
 
-| | Pipeline A: Polarized NeRF | Pipeline B: RGB shape-from-polarization |
-|---|---|---|
-| Input | many views, each shot at 3+ polarizer angles | one view at 3+ polarizer angles |
-| Hardware | RGB camera + rotating linear polarizer (or a polarization camera) | same |
-| Output | radiance field, normals, depth, mesh | per-pixel normals and relative depth |
-| How polarization is used | AoLP supervises the NeRF's density-gradient normals | AoLP/DoLP are inverted directly to normals, then integrated |
-| Code | [polar3d/nerf/](polar3d/nerf/), [scripts/train_nerf.py](scripts/train_nerf.py) | [polar3d/sfp.py](polar3d/sfp.py), [scripts/rgb_sfp.py](scripts/rgb_sfp.py) |
+- **Q1.** Does feeding VGGT polarization-derived images (instead of plain RGB) improve 3D accuracy on transparent objects?
+- **Q2.** Does fusing polarization physics with VGGT's output improve it further?
 
-The two are complementary: B is fast and single-shot but has a pi ambiguity in
-azimuth and a refractive-index assumption; A is slow but multi-view consistent.
-A's rendered normals can resolve B's ambiguity (`rgb_sfp.py --ref-normals`).
+Opaque twins of each object serve as the control.
+
+| | Code |
+|---|---|
+| Q1 input variants | [polar3d/inputs.py](polar3d/inputs.py), [scripts/vggt_inputs.py](scripts/vggt_inputs.py) |
+| Q2 fusion | [polar3d/sfp.py](polar3d/sfp.py), [scripts/vggt_compare.py](scripts/vggt_compare.py) |
+| VGGT wrapper, metrics | [polar3d/vggt_runner.py](polar3d/vggt_runner.py), [polar3d/eval.py](polar3d/eval.py) |
+| Polarized NeRF (not in current scope, kept for reference) | [polar3d/nerf/](polar3d/nerf/), [scripts/train_nerf.py](scripts/train_nerf.py) |
 
 ## Setup
 
@@ -32,7 +30,11 @@ pytest
 python scripts/make_synthetic.py --out data/synthetic_sphere
 python scripts/rgb_sfp.py --captures data/synthetic_sphere --out outputs/sphere_sfp
 
-# Pipeline B vs VGGT vs GT (needs: uv pip install -e ".[vggt]"; ~5 GB weights on first run)
+# Q1: VGGT on each polarization input variant, scored against GT
+# (needs: uv pip install -e ".[vggt]"; ~5 GB weights on first run)
+cd scripts && python vggt_inputs.py --captures ../data/synthetic_sphere --out ../outputs/q1_sphere && cd ..
+
+# Q2: polarization SfP vs VGGT vs fusion
 cd scripts && python vggt_compare.py --captures ../data/synthetic_sphere --out ../outputs/sphere_vggt && cd ..
 
 # Pipeline B on a real capture: 4 photos, polarizer at 0/45/90/135 deg, tripod
@@ -51,10 +53,11 @@ polar3d/
   sfp.py            diffuse/specular DoLP models, zenith inversion, pi-ambiguity, Frankot-Chellappa
   synthetic.py      synthetic polarized sphere with ground truth
   io.py             loading angle stacks, visualizations
+  inputs.py         Q1 input variants (glare-reduced, glare-only, false-color, ...)
   eval.py           normal/depth metrics (scale-shift aligned), normals from point maps
   vggt_runner.py    VGGT-1B single-image depth/normals, resampled to the input grid
   nerf/             minimal NeRF + density normals + AoLP loss + dataset loader
-scripts/            make_synthetic.py, rgb_sfp.py, vggt_compare.py, train_nerf.py
+scripts/            make_synthetic.py, rgb_sfp.py, vggt_inputs.py, vggt_compare.py, train_nerf.py
 tests/              physics round-trips, sphere end-to-end, NeRF gradient check
 data/               captures (gitignored)
 ```
