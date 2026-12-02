@@ -122,3 +122,30 @@ def angular_error_deg(n_pred: np.ndarray, n_gt: np.ndarray, mask: np.ndarray | N
     cos = np.clip(np.sum(n_pred * n_gt, axis=-1), -1.0, 1.0)
     err = np.degrees(np.arccos(cos))
     return float(err[mask].mean() if mask is not None else err.mean())
+
+
+# ---------------------------------------------------------------- Q2: fuse AoLP with a reference (VGGT)
+
+def _wrap(a: np.ndarray) -> np.ndarray:
+    return np.angle(np.exp(1j * a))
+
+
+def fuse_azimuth(phi: np.ndarray, rho: np.ndarray, ref_normals: np.ndarray, model: str = "specular",
+                 rho_lo: float | None = None, rho_hi: float | None = None) -> np.ndarray:
+    """Replace the reference normals' azimuth with the AoLP azimuth; keep the reference zenith.
+
+    model: "diffuse"  azimuth = AoLP (+ pi)
+           "specular" azimuth = AoLP + pi/2 (+ pi)
+           "either"   any of the 4 (glass mixes reflected and transmitted light, whose AoLPs
+                      differ by 90 deg); the reference picks per pixel. Corrects at most 45 deg.
+    The candidate closest to the reference azimuth wins. With rho_lo/rho_hi, the correction
+    is weighted by DoLP: none below rho_lo, full above rho_hi (AoLP is noise when DoLP ~ 0).
+    """
+    ref_az = np.arctan2(ref_normals[..., 1], ref_normals[..., 0])
+    ref_zen = np.arccos(np.clip(-ref_normals[..., 2], -1, 1))
+    step, offset = {"diffuse": (np.pi, 0.0), "specular": (np.pi, np.pi / 2), "either": (np.pi / 2, 0.0)}[model]
+    d = _wrap(phi + offset - ref_az)
+    d = d - step * np.round(d / step)  # nearest candidate, as a signed correction
+    if rho_lo is not None:
+        d = d * np.clip((rho - rho_lo) / max(rho_hi - rho_lo, 1e-6), 0, 1)
+    return normals_from_angles(ref_az + d, ref_zen)
