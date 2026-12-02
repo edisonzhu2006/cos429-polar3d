@@ -1,0 +1,300 @@
+"""Physically based polarized renders of glass objects (and opaque twins) with Mitsuba 3.
+
+Produces captures in the pipeline-B format (pol_<angle>.png + gt.npz) so the Q1/Q2
+scripts run on them unchanged, but with exact ground truth and full control over
+shape, IOR, background, and lighting.
+
+Requires `pip install mitsuba` (the `sim` extra). Mitsuba is imported lazily so the
+rest of polar3d works without it.
+
+Conventions (checked in tests/test_mitsuba.py):
+- GT normals/depth are in the OpenCV camera frame (x right, y down, z forward),
+  normals facing the camera have n_z < 0, depth is z-depth (> 0), NaN off-object.
+- Mitsuba's `stokes` integrator reports S2 with the opposite sign to this repo's
+  AoLP convention (measured from image +x toward +y), so we negate it.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+# Preference order. Metal is deliberately excluded: on Mitsuba 3.9.1 / Dr.Jit 1.5 (macOS)
+# it returns wrong, run-to-run nondeterministic Stokes images at >= ~384 px depending on
+# what was rendered before. Opt in with variant="metal_ad_spectral_polarized" only for
+# quick previews. On a Mac, `brew install llvm` enables the much faster llvm variant
+# (set DRJIT_LIBLLVM_PATH=$(brew --prefix llvm)/lib/libLLVM.dylib if it is not found).
+VARIANTS = ("cuda_ad_spectral_polarized", "llvm_ad_spectral_polarized", "scalar_spectral_polarized")
+
+# Channel layout of the `stokes` integrator output: R G B, S0.RGB, S1.RGB, S2.RGB, S3.RGB
+_S0, _S1, _S2 = slice(3, 6), slice(6, 9), slice(9, 12)
+
+
+def init_mitsuba(variant: str | None = None):
+    """Import mitsuba and select the fastest available polarized variant."""
+    import mitsuba as mi
+    for v in ([variant] if variant else VARIANTS):
+        if v not in mi.variants():
+            continue
+        try:
+            mi.set_variant(v)
+            if v.startswith("metal"):
+                import warnings
+                warnings.warn("Metal variant gives unreliable polarized renders; use for previews only")
+            return mi
+        except Exception:  # backend listed but unusable (e.g. no LLVM / no GPU)
+            continue
+    raise RuntimeError(f"no usable polarized Mitsuba variant among {mi.variants()}")
+
+
+# ---------------------------------------------------------------- shapes
+
+# Profiles in the (r, y) half-plane, revolved around the y axis. Each profile is a
+# list of polyline segments, traversed counterclockwise around the material so the
+# lathed surface faces outward. Segments meet at sharp edges (no normal smoothing
+# across them). Heights are ~1 unit, the object sits on y = 0.
+
+def _arc(r0, y0, r1, y1, n=24):
+    t = np.linspace(0, 1, n)
+    s = 0.5 - 0.5 * np.cos(np.pi * t)  # smooth S-curve between the two radii
+    return np.stack([r0 + (r1 - r0) * s, y0 + (y1 - y0) * t], -1)
+
+
+def _profiles():
+    R, H, w, b = 0.32, 0.85, 0.025, 0.06
+    cup = [[(0, 0), (R, 0)], [(R, 0), (R, H)], [(R, H), (R - w, H)],
+           [(R - w, H), (R - w, b)], [(R - w, b), (0, b)]]
+    rod = [[(0, 0), (R, 0)], [(R, 0), (R, H)], [(R, H), (0, H)]]
+    # bottle: body, shoulder S-curve, neck; hollow with wall thickness w
+    Rb, rn, w2 = 0.26, 0.07, 0.02
+    outer = np.concatenate([[(Rb, 0.0), (Rb, 0.55)], _arc(Rb, 0.55, rn, 0.85)[1:], [(rn, 1.1)]])
+    inner = np.concatenate([[(rn - w2, 1.1)], _arc(rn - w2, 0.85, Rb - w2, 0.55)[:-1], [(Rb - w2, 0.55), (Rb - w2, b)]])
+    bottle = [[(0, 0), (Rb, 0)], outer.tolist(), [(rn, 1.1), (rn - w2, 1.1)], inner.tolist(), [(Rb - w2, b), (0, b)]]
+    return {"cup": cup, "cylinder": rod, "bottle": bottle}
+
+
+LATHE_SHAPES = tuple(_profiles())
+
+
+def _lathe_segment(mi, name, seg, bsdf: dict, rotation_deg: float = 0.0, n_theta=160):
+    seg = np.asarray(seg, dtype=np.float64)
+    th = np.linspace(0, 2 * np.pi, n_theta, endpoint=False)
+    verts, idx = [], np.zeros((len(seg), n_theta), dtype=np.int64)
+    for i, (r, y) in enumerate(seg):
+        if r < 1e-9:  # axis point: one shared vertex, no degenerate triangles
+            idx[i] = len(verts)
+            verts.append((0.0, y, 0.0))
+        else:
+            idx[i] = np.arange(len(verts), len(verts) + n_theta)
+            verts.extend(zip(r * np.cos(th), np.full(n_theta, y), -r * np.sin(th)))
+    faces = []
+    for i in range(len(seg) - 1):
+        for j in range(n_theta):
+            a, b = idx[i, j], idx[i, (j + 1) % n_theta]
+            c, d = idx[i + 1, j], idx[i + 1, (j + 1) % n_theta]
+            for tri in ((a, b, d), (a, d, c)):
+                if len(set(tri)) == 3:
+                    faces.append(tri)
+    return _mk_mesh(mi, name, np.asarray(verts, np.float64), np.asarray(faces, np.uint32), bsdf, rotation_deg)
+
+
+def _mk_mesh(mi, name, verts, faces, bsdf: dict, rotation_deg: float = 0.0, smooth: bool = True):
+    """Mitsuba mesh from numpy arrays, turntable-rotated about +y. smooth=False: flat facets
+    (vertices are split per face so normals stay sharp across edges)."""
+    a = np.radians(rotation_deg)
+    R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    verts = np.asarray(verts, np.float64) @ R.T
+    faces = np.asarray(faces, np.uint32)
+    if not smooth:
+        verts, faces = verts[faces.ravel()], np.arange(faces.size, dtype=np.uint32).reshape(-1, 3)
+    props = mi.Properties()
+    props["bsdf"] = mi.load_dict(bsdf)
+    mesh = mi.Mesh(name, len(verts), len(faces), props=props, has_vertex_normals=smooth)
+    p = mi.traverse(mesh)
+    p["vertex_positions"] = verts.astype(np.float32).ravel()
+    p["faces"] = faces.ravel()
+    p.update()
+    if smooth:
+        mesh.recompute_vertex_normals()
+    return mesh
+
+
+SHAPES = ("sphere", "cube") + LATHE_SHAPES
+
+
+def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_path: str | None = None) -> dict:
+    """Scene-dict entries for one object resting on y = 0, rotated about y (the turntable)."""
+    T = mi.ScalarTransform4f
+    rot = T().rotate([0, 1, 0], rotation_deg)
+    if mesh_path:
+        kind = mesh_path.rsplit(".", 1)[-1].lower()
+        m = mi.load_dict({"type": kind, "filename": mesh_path})
+        bb = m.bbox()
+        lo, hi = np.array(bb.min), np.array(bb.max)
+        s = 1.0 / float(np.max(hi - lo))  # longest side -> 1 unit
+        c = (lo + hi) / 2
+        to_world = rot @ T().scale(s) @ T().translate([-c[0], -lo[1], -c[2]])
+        return {"obj": {"type": kind, "filename": mesh_path, "to_world": to_world, "bsdf": bsdf}}
+    if shape == "sphere":
+        return {"obj": {"type": "sphere", "radius": 0.35, "center": [0, 0.35, 0], "bsdf": bsdf}}
+    if shape == "cube":
+        return {"obj": {"type": "cube", "bsdf": bsdf,
+                        "to_world": rot @ T().rotate([0, 1, 0], 30) @ T().translate([0, 0.3, 0]) @ T().scale(0.3)}}
+    return {f"obj{k}": _lathe_segment(mi, f"obj{k}", seg, bsdf, rotation_deg)
+            for k, seg in enumerate(_profiles()[shape])}
+
+
+# ---------------------------------------------------------------- scene
+
+@dataclass
+class SceneConfig:
+    shape: str = "sphere"
+    mesh_path: str | None = None
+    material: str = "glass"            # glass | twin (matte white) | black (glossy black)
+    ior: float = 1.5
+    background: str = "dark"           # dark | textured
+    rotation_deg: float = 0.0          # turntable angle
+    size: int = 512
+    spp: int = 256
+    fov: float = 28.0
+    distance: float = 3.2
+    elevation_deg: float = 30.0        # camera looks down at the object, as in the capture protocol
+    light_radiance: float = 3.0
+    camera_azimuth_deg: float = 0.0    # camera orbits the object (light and object stay put)
+    light: str = "softbox"             # softbox (lighting A) | monitor (lighting B, behind the object)
+    light_pol_deg: float | None = None # monitor only: linear polarizer angle on the monitor; None = unpolarized
+
+
+
+def _camera(cfg: SceneConfig):
+    e = np.radians(cfg.elevation_deg)
+    target = np.array([0.0, 0.4, 0.0])
+    a = np.radians(cfg.camera_azimuth_deg)
+    origin = target + cfg.distance * np.array([np.cos(e) * np.sin(a), np.sin(e), np.cos(e) * np.cos(a)])
+    return origin, target, np.array([0.0, 1.0, 0.0])
+
+
+def _bsdf(cfg: SceneConfig) -> dict:
+    if cfg.material == "glass":
+        return {"type": "dielectric", "int_ior": cfg.ior, "ext_ior": 1.0}
+    if cfg.material == "twin":
+        # Opaque matte twin. Not "diffuse": Mitsuba's Lambertian BSDF depolarizes, so it has
+        # no diffuse polarization. pplastic (Baek et al. 2018) matches diffuse_dolp() theory.
+        return {"type": "pplastic", "diffuse_reflectance": {"type": "rgb", "value": [0.6, 0.6, 0.58]},
+                "alpha": 0.3, "int_ior": cfg.ior}
+    if cfg.material == "black":
+        # Glossy black plastic twin: same Fresnel surface reflection as glass, nothing
+        # transmitted and almost no diffuse light. Glass vs black isolates transparency.
+        return {"type": "pplastic", "diffuse_reflectance": {"type": "rgb", "value": [0.02, 0.02, 0.02]},
+                "alpha": 0.05, "int_ior": cfg.ior}
+    raise ValueError(cfg.material)
+
+
+def _texture(mi, cfg: SceneConfig):
+    if cfg.background == "dark":
+        return {"type": "rgb", "value": 0.02}
+    # high-frequency "newspaper" pattern: random text-like blocks on light paper
+    rng = np.random.default_rng(0)
+    img = np.full((1024, 1024, 3), 0.75, np.float32)
+    for _ in range(2500):
+        y, x = rng.integers(0, 1010, 2)
+        h, wd = rng.integers(3, 10), rng.integers(8, 60)
+        img[y:y + h, x:x + wd] = rng.uniform(0.02, 0.2)
+    for _ in range(12):  # a few photos / color blocks
+        y, x = rng.integers(0, 850, 2)
+        img[y:y + rng.integers(60, 170), x:x + rng.integers(60, 170)] = rng.uniform(0.05, 0.7, 3)
+    return {"type": "bitmap", "bitmap": mi.Bitmap(img), "filter_type": "bilinear"}
+
+
+def build_scene(mi, cfg: SceneConfig, object_only: bool = False):
+    T = mi.ScalarTransform4f
+    o, t, up = _camera(cfg)
+    scene = {
+        "type": "scene",
+        "sensor": {
+            "type": "perspective", "fov": cfg.fov, "fov_axis": "x",
+            "to_world": T().look_at(origin=o.tolist(), target=t.tolist(), up=up.tolist()),
+            "film": {"type": "hdrfilm", "width": cfg.size, "height": cfg.size,
+                     "pixel_format": "rgb", "rfilter": {"type": "box"}},
+            "sampler": {"type": "independent", "sample_count": cfg.spp},
+        },
+    }
+    scene.update(object_shapes(mi, cfg.shape, _bsdf(cfg), cfg.rotation_deg, cfg.mesh_path))
+    if object_only:
+        return mi.load_dict(scene)
+    tex = _texture(mi, cfg)
+    scene["ground"] = {"type": "rectangle", "to_world": T().rotate([1, 0, 0], -90).scale(4),
+                       "bsdf": {"type": "diffuse", "reflectance": tex}}
+    if cfg.light == "monitor":
+        # Lighting B: a large uniform white monitor right behind the object. LCDs emit linearly
+        # polarized light; model it as an emitter with a linear polarizer sheet just in front.
+        mon = T().translate([0, 1.0, -1.2]).scale([1.8, 1.4, 1])
+        scene["monitor"] = {"type": "rectangle", "to_world": mon,
+                            "emitter": {"type": "area", "radiance": {"type": "rgb", "value": cfg.light_radiance * 2}}}
+        if cfg.light_pol_deg is not None:
+            scene["monitor_polarizer"] = {"type": "rectangle", "to_world": T().translate([0, 0, 0.02]) @ mon,
+                                          "bsdf": {"type": "polarizer", "theta": float(cfg.light_pol_deg)}}
+        scene["ambient"] = {"type": "constant", "radiance": {"type": "rgb", "value": 0.01}}
+    else:
+        scene["backdrop"] = {"type": "rectangle", "to_world": T().translate([0, 2, -1.2]).scale(4),
+                             "bsdf": {"type": "diffuse", "reflectance": tex}}
+        # large softbox to the side and slightly in front, as in lighting A
+        scene["softbox"] = {"type": "rectangle",
+                            "to_world": T().look_at(origin=[-2.0, 1.8, 1.2], target=[0, 0.4, 0], up=[0, 1, 0]).scale(1.2),
+                            "emitter": {"type": "area", "radiance": {"type": "rgb", "value": cfg.light_radiance}}}
+        scene["ambient"] = {"type": "constant", "radiance": {"type": "rgb", "value": 0.03}}
+    scene["integrator"] = {"type": "stokes", "integrator": {"type": "path", "max_depth": 16}}
+    return mi.load_dict(scene)
+
+
+# ---------------------------------------------------------------- render
+
+def camera_frame(cfg: SceneConfig):
+    """Camera origin, and OpenCV axes (right, down, forward) as world vectors."""
+    o, t, up = _camera(cfg)
+    f = (t - o) / np.linalg.norm(t - o)
+    r = np.cross(f, up); r /= np.linalg.norm(r)
+    d = np.cross(f, r)
+    return o, r, d, f
+
+
+def intrinsics(cfg: SceneConfig) -> np.ndarray:
+    fx = 0.5 * cfg.size / np.tan(np.radians(cfg.fov) / 2)
+    c = (cfg.size - 1) / 2
+    return np.array([[fx, 0, c], [0, fx, c], [0, 0, 1.0]])
+
+
+MAX_SAMPLES_PER_LAUNCH = 2 ** 23
+
+
+def render_stokes(mi, cfg: SceneConfig, seed: int = 0) -> np.ndarray:
+    """Linear Stokes (3, H, W, 3): S0, S1, S2 per RGB channel, in the repo's AoLP convention."""
+    scene = build_scene(mi, cfg)
+    # Bound memory per launch (and, on Metal, avoid its worst failure mode where large
+    # launches return S1 = S2 = 0). Passes use distinct seeds and are averaged.
+    spp_pass = max(1, min(cfg.spp, MAX_SAMPLES_PER_LAUNCH // (cfg.size * cfg.size)))
+    n_pass = -(-cfg.spp // spp_pass)
+    out = sum(np.array(mi.render(scene, spp=spp_pass, seed=seed * 1000 + k), dtype=np.float64)
+              for k in range(n_pass)) / n_pass
+    out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)  # rare NaN paths through glass
+    return np.stack([out[..., _S0], out[..., _S1], -out[..., _S2]])
+
+
+def render_gt(mi, cfg: SceneConfig) -> dict:
+    """First-surface GT (what a spray-coated capture would give): normals, depth, mask, K."""
+    aov = mi.load_dict({"type": "aov", "aovs": "p:position,n:sh_normal"})
+    g = np.array(mi.render(build_scene(mi, cfg, object_only=True), integrator=aov, spp=1), dtype=np.float64)
+    g = g[..., -6:]  # some versions prepend RGB(A); the AOVs are always last
+    p, n = g[..., 0:3], g[..., 3:6]
+    mask = np.linalg.norm(n, axis=-1) > 0.5
+    o, r, d, f = camera_frame(cfg)
+    nc = np.stack([n @ r, n @ d, n @ f], -1)
+    nc /= np.maximum(np.linalg.norm(nc, axis=-1, keepdims=True), 1e-12)
+    nc[~mask] = 0.0
+    depth = np.where(mask, (p - o) @ f, np.nan)
+    return {"normals": nc, "depth": depth, "mask": mask, "K": intrinsics(cfg)}
+
+
+def polarizer_images(S: np.ndarray, angles_rad) -> np.ndarray:
+    """Ideal linear polarizer at each angle: I = 0.5 (S0 + S1 cos 2t + S2 sin 2t). Returns (K, H, W, 3)."""
+    return np.stack([0.5 * (S[0] + S[1] * np.cos(2 * t) + S[2] * np.sin(2 * t)) for t in angles_rad])
