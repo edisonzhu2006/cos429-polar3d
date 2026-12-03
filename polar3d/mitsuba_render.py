@@ -70,7 +70,27 @@ def _profiles():
     outer = np.concatenate([[(Rb, 0.0), (Rb, 0.55)], _arc(Rb, 0.55, rn, 0.85)[1:], [(rn, 1.1)]])
     inner = np.concatenate([[(rn - w2, 1.1)], _arc(rn - w2, 0.85, Rb - w2, 0.55)[:-1], [(Rb - w2, 0.55), (Rb - w2, b)]])
     bottle = [[(0, 0), (Rb, 0)], outer.tolist(), [(rn, 1.1), (rn - w2, 1.1)], inner.tolist(), [(Rb - w2, b), (0, b)]]
-    return {"cup": cup, "cylinder": rod, "bottle": bottle}
+    shapes = {"cup": cup, "cylinder": rod, "bottle": bottle}
+
+    def vessel(r_of_y, top, w, base, n=40):
+        """Hollow lathe vessel: outer wall r(y) for y in [0, top], wall thickness w, solid base."""
+        ys = np.linspace(0, top, n)
+        outer = [(float(r_of_y(y)), float(y)) for y in ys]
+        inner = [(float(r_of_y(y)) - w, float(y)) for y in ys[::-1] if y >= base] + [(float(r_of_y(base)) - w, base)]
+        return [[(0, 0), outer[0]], outer, [outer[-1], inner[0]], inner, [inner[-1], (0, base)]]
+
+    shapes["bowl"] = vessel(lambda y: 0.14 + 0.30 * np.sin(0.5 * np.pi * y / 0.42), 0.42, 0.02, 0.04)
+    shapes["vase"] = vessel(lambda y: 0.17 + 0.09 * np.sin(np.pi * (1.6 * y - 0.1)), 1.0, 0.015, 0.05)
+    # Erlenmeyer-style flask: cone body into a straight neck
+    shapes["flask"] = vessel(lambda y: 0.30 - 0.22 * np.clip(y / 0.6, 0, 1) ** 0.8, 1.0, 0.018, 0.04)
+    # wine glass: solid foot + stem, hollow bowl
+    yb = np.linspace(0.45, 0.95, 30)
+    r_out = 0.025 + 0.20 * np.sin(np.pi * np.clip((yb - 0.45) / 0.36, 0, 0.5)) ** 0.9 - 0.04 * np.clip((yb - 0.75) / 0.2, 0, 1)
+    bowl_out = list(zip(r_out, yb))
+    bowl_in = [(r - 0.012, y) for r, y in bowl_out[::-1] if y >= 0.49] + [(0, 0.49)]
+    shapes["wineglass"] = [[(0, 0), (0.2, 0), (0.2, 0.012), (0.03, 0.035), (0.025, 0.45)],
+                           bowl_out, [bowl_out[-1], bowl_in[0]], bowl_in]
+    return shapes
 
 
 LATHE_SHAPES = tuple(_profiles())
