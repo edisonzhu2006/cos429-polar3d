@@ -83,3 +83,32 @@ def run_vggt(image_srgb: np.ndarray, width: int = 518, device: str | None = None
         "normals": n_up,
         "K": K_up,
     }
+
+
+@torch.no_grad()
+def run_vggt_multi(images_srgb: list, width: int = 518, device: str | None = None) -> dict:
+    """Several views of one scene in one VGGT pass. Returns world points (S, H, W, 3) in the
+    first camera's frame (depth unprojected with the predicted cameras), depth and confidence."""
+    from vggt.utils.geometry import unproject_depth_map_to_point_map
+    from vggt.utils.pose_enc import pose_encoding_to_extri_intri
+
+    dev = device or _device()
+    model = load_vggt(dev)
+    H, W = images_srgb[0].shape[:2]
+    h = max(14, int(round(H * width / W / 14)) * 14)
+    x = torch.stack([torch.from_numpy(np.ascontiguousarray(im)).float().permute(2, 0, 1) for im in images_srgb])
+    x = F.interpolate(x, size=(h, width), mode="bilinear", align_corners=False).clamp(0, 1).to(dev)
+    use_bf16 = dev == "cuda" and torch.cuda.get_device_capability()[0] >= 8
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        pred = model(x)
+    E, K = pose_encoding_to_extri_intri(pred["pose_enc"], (h, width))
+    depth = pred["depth"][0].float().cpu().numpy()  # (S, h, w, 1)
+    conf = pred["depth_conf"][0].float().cpu().numpy()
+    P = unproject_depth_map_to_point_map(depth, E[0].float().cpu().numpy(), K[0].float().cpu().numpy())
+
+    def up(a):  # (S, h, w, C) -> (S, H, W, C)
+        t = torch.from_numpy(np.ascontiguousarray(a)).float().permute(0, 3, 1, 2)
+        return F.interpolate(t, size=(H, W), mode="bilinear", align_corners=False).permute(0, 2, 3, 1).numpy()
+
+    return {"points": up(P), "depth": up(depth)[..., 0], "conf": up(conf[..., None])[..., 0],
+            "extrinsics": E[0].float().cpu().numpy()}
