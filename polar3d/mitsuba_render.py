@@ -181,10 +181,10 @@ def _radial_solid(r_of, ys, n_theta=160):
 
 def _procedural(shape):
     """Non-lathe test objects: (verts, faces, smooth). Units: ~1 tall/wide, resting on y = 0."""
-    if shape == "torus":  # ring standing tilted 60 deg, like a bangle on its edge
+    if shape == "torus":  # ring standing on its edge, tilted back 20 deg
         u = np.linspace(0, 2 * np.pi, 120, endpoint=False)
         V, F = _tube(np.stack([0.3 * np.cos(u), 0.3 * np.sin(u), 0 * u], 1), 0.09, 32)
-        c, s = np.cos(np.radians(60)), np.sin(np.radians(60))
+        c, s = np.cos(np.radians(20)), np.sin(np.radians(20))
         V = V @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]]).T
         return V - [0, V[:, 1].min(), 0], F, True
     if shape == "knot":  # trefoil tube
