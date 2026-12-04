@@ -63,6 +63,14 @@ def encode(name: str, S: np.ndarray, gt: dict, rng) -> np.ndarray:
     if name == "hsv_oracle":  # AoLP replaced by GT normal azimuth on the GT mask: upper bound
         n, m = gt["normals"], gt["mask"]
         return _hsv(v, np.arctan2(n[..., 1], n[..., 0]), np.where(m, 1.0, g))
+    # --- E8: visibility upper bounds (use GT, not achievable in practice)
+    if name == "gt_mask_tint":  # perfect segmentation, constant hue, no polarization
+        return _hsv(v, np.full_like(phi, np.pi / 2), gt["mask"].astype(float))
+    if name == "gt_mask_bg_black":  # plain photo with the background removed
+        return _to_srgb(S[0]) * gt["mask"][..., None]
+    if name == "gt_normals_rgb":  # the GT normal map itself as the image: can VGGT read a color geometry code?
+        n = gt["normals"] * np.array([1, -1, -1])  # OpenCV -> usual normal-map colors (x right, y up, z to camera)
+        return np.where(gt["mask"][..., None], 0.5 * (1 + n), 0)
     if name.startswith("hsv_gate"):  # DoLP gate threshold sensitivity
         lo = float(name[8:])
         return _hsv(v, phi, _gate(rho, lo, max(lo * 4, 1e-3)))
@@ -86,16 +94,18 @@ def add_sensor_noise(S: np.ndarray, sigma: float, rng, bits: int = 12) -> np.nda
 # ---------------------------------------------------------------- experiments
 
 MAIN = ["rgb", "glare_only", "int_aolp_hsv", "int_aolp_hsv_dolp", "int_aolp_cos_sin", "aolp_only"]
+VIS = ["hsv_tint", "hsv_shuffle", "hsv_oracle"]  # visibility-vs-orientation controls (E3), carried to all axes
 CORE = ["rgb", "glare_only", "int_aolp_hsv", "int_aolp_cos_sin"]
 EXPERIMENTS = {
     # name: (capture globs relative to root, encodings, noise levels)
     "E1": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], MAIN, [0.0]),
-    "E2": (["main/*_monitor/black_*", "main/*_monitor/twin_*"], MAIN[:5], [0.0]),
-    "E3": (["main/*_monitor/glass_*"], ["hsv_rot45", "hsv_rot90", "hsv_shuffle", "hsv_tint", "hsv_oracle",
+    "E2": (["main/*_monitor/black_*", "main/*_monitor/twin_*"], MAIN + VIS, [0.0]),
+    "E3": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], ["hsv_rot45", "hsv_rot90", "hsv_shuffle", "hsv_tint", "hsv_oracle",
                                         "hsv_gate0.003", "hsv_gate0.03"], [0.0]),
-    "E4": ([f"main/*_monitor/glass_*_az[-+][03]*_el{e}" for e in (20, 35, 50)], CORE, [0.005, 0.01, 0.02, 0.04]),
-    "E5": (["ior*/*_monitor/glass_*"], CORE, [0.0]),
-    "E6": (["main/*_textured/glass_*"], MAIN, [0.0]),
+    "E4": ([f"main/*_monitor/glass_*_az[-+][03]*_el{e}" for e in (20, 35, 50)], MAIN + VIS, [0.005, 0.01, 0.02, 0.04]),
+    "E5": (["ior*/*_monitor/glass_*"], MAIN + VIS, [0.0]),
+    "E6": (["main/*_textured/glass_*"], MAIN + VIS, [0.0]),
+    "E8": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], ["gt_mask_tint", "gt_mask_bg_black", "gt_normals_rgb"], [0.0]),
 }
 FIG_VIEWS = ("_az+0_el35", "_az-30_el20")  # save images + predictions for these views
 
