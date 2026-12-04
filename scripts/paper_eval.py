@@ -30,8 +30,24 @@ def _gate(rho, lo=0.01, width=0.04):  # AoLP is undefined where light is unpolar
     return np.clip((rho - lo) / width, 0, 1)
 
 
+def blur_polarized(S: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Denoise the polarized part: Gaussian-blur S1, S2 (S0 untouched). Separable, reflect padding."""
+    r = int(np.ceil(3 * sigma_px))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma_px) ** 2); k /= k.sum()
+    out = S.copy()
+    for i in (1, 2):
+        x = np.pad(S[i], ((r, r), (r, r), (0, 0)), mode="reflect")
+        x = sum(k[j] * x[j:j + S.shape[1]] for j in range(2 * r + 1))
+        out[i] = sum(k[j] * x[:, j:j + S.shape[2]] for j in range(2 * r + 1))
+    return out
+
+
 def encode(name: str, S: np.ndarray, gt: dict, rng) -> np.ndarray:
-    """S: linear RGB Stokes (3, H, W, 3), repo AoLP convention. Returns (H, W, 3) in [0, 1]."""
+    """S: linear RGB Stokes (3, H, W, 3), repo AoLP convention. Returns (H, W, 3) in [0, 1].
+    A suffix '+blur<px>' denoises S1/S2 first (E9)."""
+    if "+blur" in name:
+        name, px = name.split("+blur")
+        S = blur_polarized(S, float(px))
     Sg = collapse_channels(S)
     phi, rho = aolp(Sg), dolp(Sg)
     v = _to_srgb(S[0].mean(-1))
@@ -71,6 +87,9 @@ def encode(name: str, S: np.ndarray, gt: dict, rng) -> np.ndarray:
     if name == "gt_normals_rgb":  # the GT normal map itself as the image: can VGGT read a color geometry code?
         n = gt["normals"] * np.array([1, -1, -1])  # OpenCV -> usual normal-map colors (x right, y up, z to camera)
         return np.where(gt["mask"][..., None], 0.5 * (1 + n), 0)
+    if name == "hsv_oracle_dgate":  # GT orientation hue on exactly the pixels hsv_tint colors
+        n = gt["normals"]
+        return _hsv(v, np.arctan2(n[..., 1], n[..., 0]), g)
     if name.startswith("hsv_gate"):  # DoLP gate threshold sensitivity
         lo = float(name[8:])
         return _hsv(v, phi, _gate(rho, lo, max(lo * 4, 1e-3)))
@@ -101,12 +120,14 @@ EXPERIMENTS = {
     "E1": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], MAIN, [0.0]),
     "E2": (["main/*_monitor/black_*", "main/*_monitor/twin_*"], MAIN + VIS, [0.0]),
     "E3": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], ["hsv_rot45", "hsv_rot90", "hsv_shuffle", "hsv_tint", "hsv_oracle",
-                                        "hsv_gate0.003", "hsv_gate0.03"], [0.0]),
+                                        "hsv_gate0.003", "hsv_gate0.03", "hsv_oracle_dgate"], [0.0]),
     "E4": ([f"main/*_monitor/glass_*_az[-+][03]*_el{e}" for e in (20, 35, 50)], MAIN + VIS, [0.005, 0.01, 0.02, 0.04]),
     "E5": (["ior*/*_monitor/glass_*"], MAIN + VIS, [0.0]),
-    "E6": (["main/*_textured/glass_*"], MAIN + VIS, [0.0]),
-    "E8": (["main/*_monitor/glass_*", "main/*_dark/glass_*"], ["gt_mask_tint", "gt_mask_bg_black", "gt_normals_rgb"], [0.0]),
+    "E6": (["main/*_textured/glass_*"], MAIN + VIS + ["hsv_oracle_dgate"], [0.0]),
+    "E8": (["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/glass_*"], ["gt_mask_tint", "gt_mask_bg_black", "gt_normals_rgb"], [0.0]),
 }
+EXPERIMENTS["E9"] = (EXPERIMENTS["E4"][0], [f"{e}+blur{px}" for e in ("glare_only", "int_aolp_hsv", "hsv_tint")
+                                          for px in (1.5, 3)], [0.005, 0.01, 0.02])
 FIG_VIEWS = ("_az+0_el35", "_az-30_el20")  # save images + predictions for these views
 
 
