@@ -51,7 +51,7 @@ def main():
     ap.add_argument("--out", default="data/mitsuba")
     ap.add_argument("--shapes", nargs="+", default=["sphere", "cup"], choices=SHAPES)
     ap.add_argument("--mesh", help="render this .obj/.ply instead of --shapes (scaled to ~1 unit)")
-    ap.add_argument("--materials", nargs="+", default=["glass", "twin"], choices=["glass", "twin", "black"])
+    ap.add_argument("--materials", nargs="+", default=["glass", "twin"], choices=["glass", "tinted", "frosted", "twin", "black"])
     ap.add_argument("--backgrounds", nargs="+", default=["dark"], choices=["dark", "textured"])
     ap.add_argument("--views", type=float, nargs="+", default=[0], help="turntable angles in degrees")
     ap.add_argument("--angles", type=float, nargs="+", default=[0, 45, 90, 135], help="polarizer angles")

@@ -139,7 +139,101 @@ def _mk_mesh(mi, name, verts, faces, bsdf: dict, rotation_deg: float = 0.0, smoo
     return mesh
 
 
-SHAPES = ("sphere", "cube") + LATHE_SHAPES
+def _grid_faces(nu, nv, wrap_u=True, wrap_v=False):
+    """Quad-grid triangulation for an (nu x nv) vertex grid, vertex index = i * nv + j."""
+    f = []
+    for i in range(nu if wrap_u else nu - 1):
+        for j in range(nv if wrap_v else nv - 1):
+            a, b = i * nv + j, ((i + 1) % nu) * nv + j
+            c, d = i * nv + (j + 1) % nv, ((i + 1) % nu) * nv + (j + 1) % nv
+            f += [(a, b, d), (a, d, c)]
+    return np.array(f)
+
+
+def _tube(curve, radius, n_ring=24):
+    """Closed tube along a closed curve (N, 3): returns verts, faces."""
+    N = len(curve)
+    t = np.roll(curve, -1, 0) - np.roll(curve, 1, 0); t /= np.linalg.norm(t, axis=1, keepdims=True)
+    ref = np.array([0.0, 1.0, 0.0]) if abs(t[0, 1]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    nrm, out = [], []
+    n = np.cross(t[0], ref); n /= np.linalg.norm(n)
+    for i in range(N):  # parallel transport frame, no twisting
+        n = n - t[i] * (n @ t[i]); n /= np.linalg.norm(n); nrm.append(n)
+    b = np.cross(t, np.array(nrm))
+    ang = np.linspace(0, 2 * np.pi, n_ring, endpoint=False)
+    for i in range(N):
+        out += [curve[i] + radius * (np.cos(a) * nrm[i] + np.sin(a) * b[i]) for a in ang]
+    return np.array(out), _grid_faces(N, n_ring, True, True)
+
+
+def _radial_solid(r_of, ys, n_theta=160):
+    """Solid of revolution with angle-dependent radius r(theta, y), capped top and bottom."""
+    th = np.linspace(0, 2 * np.pi, n_theta, endpoint=False)
+    V = [(r_of(t, y) * np.cos(t), y, -r_of(t, y) * np.sin(t)) for y in ys for t in th]
+    V = np.array(V + [(0, ys[0], 0), (0, ys[-1], 0)])
+    F = [tuple(x) for x in _grid_faces(len(ys), n_theta, False, True)[:, [0, 2, 1]]]  # outward
+    nb, nt = len(V) - 2, len(V) - 1
+    top = (len(ys) - 1) * n_theta
+    F += [(nb, (j + 1) % n_theta, j) for j in range(n_theta)]
+    F += [(nt, top + j, top + (j + 1) % n_theta) for j in range(n_theta)]
+    return V, np.array(F)
+
+
+def _procedural(shape):
+    """Non-lathe test objects: (verts, faces, smooth). Units: ~1 tall/wide, resting on y = 0."""
+    if shape == "torus":  # ring standing tilted 60 deg, like a bangle on its edge
+        u = np.linspace(0, 2 * np.pi, 120, endpoint=False)
+        V, F = _tube(np.stack([0.3 * np.cos(u), 0.3 * np.sin(u), 0 * u], 1), 0.09, 32)
+        c, s = np.cos(np.radians(60)), np.sin(np.radians(60))
+        V = V @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]]).T
+        return V - [0, V[:, 1].min(), 0], F, True
+    if shape == "knot":  # trefoil tube
+        u = np.linspace(0, 2 * np.pi, 300, endpoint=False)
+        C = np.stack([np.sin(u) + 2 * np.sin(2 * u), np.cos(u) - 2 * np.cos(2 * u), -np.sin(3 * u)], 1) * 0.11
+        V, F = _tube(C, 0.055, 24)
+        return V - [0, V[:, 1].min(), 0], F, True
+    if shape == "ellipsoid":  # triaxial, not rotationally symmetric
+        u, v = np.linspace(0, 2 * np.pi, 96, endpoint=False), np.linspace(0, np.pi, 49)
+        V = [(0.38 * np.sin(b) * np.cos(a), 0.3 * np.cos(b), 0.2 * np.sin(b) * np.sin(a)) for a in u for b in v]
+        V = np.array(V); F = _grid_faces(96, 49, True, False)[:, [0, 2, 1]]
+        return V - [0, V[:, 1].min(), 0], F, True
+    if shape == "fluted":  # column with 8 rounded flutes
+        V, F = _radial_solid(lambda t, y: 0.2 * (1 + 0.12 * np.cos(8 * t)) * (1 - 0.25 * y), np.linspace(0, 0.9, 40))
+        return V, F, True
+    if shape == "gem":  # faceted icosahedron, sharp edges
+        g = (1 + 5 ** 0.5) / 2
+        V = np.array([(-1, g, 0), (1, g, 0), (-1, -g, 0), (1, -g, 0), (0, -1, g), (0, 1, g), (0, -1, -g), (0, 1, -g),
+                      (g, 0, -1), (g, 0, 1), (-g, 0, -1), (-g, 0, 1)], float)
+        F = np.array([(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2),
+                      (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5),
+                      (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)])
+        V = V / np.linalg.norm(V[0]) * 0.38
+        a = np.radians(20); V = V @ np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]).T
+        return V - [0, V[:, 1].min(), 0], F, False
+    if shape == "prism":  # upright triangular prism, sharp edges
+        a = np.radians([90, 210, 330]); r, h = 0.32, 0.8
+        B = np.stack([r * np.cos(a), 0 * a, r * np.sin(a)], 1); T_ = B + [0, h, 0]
+        V = np.vstack([B, T_])
+        F = np.array([(0, 2, 1), (3, 4, 5), (0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4), (2, 0, 3), (2, 3, 5)])
+        return V, F, False
+    if shape == "lens":  # biconvex lens standing on its rim, facing the camera (+z)
+        R_, rad, edge, th = 0.9, 0.36, 0.015, np.linspace(0, 2 * np.pi, 120, endpoint=False)
+        rr = np.linspace(rad, 0, 30)  # rim -> center
+        z = edge + np.sqrt(R_ ** 2 - rr ** 2) - np.sqrt(R_ ** 2 - rad ** 2)
+        rows = [(r, zz) for r, zz in zip(rr[::-1], -z[::-1])] + [(rad, 0.0)] + [(r, zz) for r, zz in zip(rr, z)]
+        rows = rows[1:-1]  # drop the two center rings (radius 0): poles added below
+        V = np.array([(r * np.cos(t), r * np.sin(t), zz) for r, zz in rows for t in th])
+        n = len(rows)
+        F = list(map(tuple, _grid_faces(n, 120, False, True)))
+        V = np.vstack([V, [(0, 0, -z[-1]), (0, 0, z[-1])]])
+        pb, pf, last = len(V) - 2, len(V) - 1, (n - 1) * 120
+        F += [(pb, j, (j + 1) % 120) for j in range(120)] + [(pf, last + (j + 1) % 120, last + j) for j in range(120)]
+        return V + [0, rad, 0], np.array(F), True
+    raise KeyError(shape)
+
+
+PROCEDURAL = ("torus", "knot", "ellipsoid", "fluted", "gem", "prism", "lens", "mug")
+SHAPES = ("sphere", "cube") + LATHE_SHAPES + PROCEDURAL
 
 
 def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_path: str | None = None) -> dict:
@@ -160,6 +254,15 @@ def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_pa
     if shape == "cube":
         return {"obj": {"type": "cube", "bsdf": bsdf,
                         "to_world": rot @ T().rotate([0, 1, 0], 30) @ T().translate([0, 0.3, 0]) @ T().scale(0.3)}}
+    if shape == "mug":  # cup + a loop handle just outside the wall (no intersecting volumes)
+        out = {f"obj{k}": _lathe_segment(mi, f"obj{k}", seg, bsdf, rotation_deg) for k, seg in enumerate(_profiles()["cup"])}
+        u = np.linspace(0, 2 * np.pi, 120, endpoint=False)
+        Vh, Fh = _tube(np.stack([0.46 + 0.1 * np.cos(u), 0.42 + 0.22 * np.sin(u), 0 * u], 1), 0.035, 20)
+        out["handle"] = _mk_mesh(mi, "handle", Vh, Fh, bsdf, rotation_deg)
+        return out
+    if shape in PROCEDURAL:
+        V, F, smooth = _procedural(shape)
+        return {"obj": _mk_mesh(mi, "obj", V, F, bsdf, rotation_deg, smooth)}
     return {f"obj{k}": _lathe_segment(mi, f"obj{k}", seg, bsdf, rotation_deg)
             for k, seg in enumerate(_profiles()[shape])}
 
@@ -197,6 +300,11 @@ def _camera(cfg: SceneConfig):
 def _bsdf(cfg: SceneConfig) -> dict:
     if cfg.material == "glass":
         return {"type": "dielectric", "int_ior": cfg.ior, "ext_ior": 1.0}
+    if cfg.material == "tinted":  # green bottle glass: colored transmission, same surface
+        return {"type": "dielectric", "int_ior": cfg.ior, "ext_ior": 1.0,
+                "specular_transmittance": {"type": "rgb", "value": [0.35, 0.75, 0.4]}}
+    if cfg.material == "frosted":  # rough (sand-blasted) glass, GGX roughness 0.15
+        return {"type": "roughdielectric", "distribution": "ggx", "alpha": 0.15, "int_ior": cfg.ior, "ext_ior": 1.0}
     if cfg.material == "twin":
         # Opaque matte twin. Not "diffuse": Mitsuba's Lambertian BSDF depolarizes, so it has
         # no diffuse polarization. pplastic (Baek et al. 2018) matches diffuse_dolp() theory.
