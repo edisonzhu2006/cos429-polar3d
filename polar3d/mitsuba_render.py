@@ -163,7 +163,7 @@ def _tube(curve, radius, n_ring=24):
     ang = np.linspace(0, 2 * np.pi, n_ring, endpoint=False)
     for i in range(N):
         out += [curve[i] + radius * (np.cos(a) * nrm[i] + np.sin(a) * b[i]) for a in ang]
-    return np.array(out), _grid_faces(N, n_ring, True, True)
+    return np.array(out), _grid_faces(N, n_ring, True, True)[:, [0, 2, 1]]  # outward normals
 
 
 def _radial_solid(r_of, ys, n_theta=160):
@@ -262,6 +262,10 @@ def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_pa
         return out
     if shape in PROCEDURAL:
         V, F, smooth = _procedural(shape)
+        F = np.asarray(F)
+        a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        if np.einsum("ij,ij->i", a, np.cross(b, c)).sum() < 0:  # closed mesh with inward normals: flip
+            F = F[:, [0, 2, 1]]
         return {"obj": _mk_mesh(mi, "obj", V, F, bsdf, rotation_deg, smooth)}
     return {f"obj{k}": _lathe_segment(mi, f"obj{k}", seg, bsdf, rotation_deg)
             for k, seg in enumerate(_profiles()[shape])}
