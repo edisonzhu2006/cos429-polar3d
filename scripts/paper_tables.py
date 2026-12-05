@@ -190,6 +190,83 @@ def main():
             md += paired_table([r for r in MV if r["background"] == bg], mv_base, ORDER, MV_METRICS,
                                f"E7, {bg} lighting ({n_v})", key="set")
 
+    # shape groups: original 9 vs the 9 added objects (non-lathe, sharp edges, scanned mesh)
+    NEW = {"torus", "knot", "ellipsoid", "fluted", "gem", "prism", "lens", "mug", "bunny"}
+    if E_added["E1"]:
+        md.append("\n## E1 on the 9 added objects (torus, knot, ellipsoid, fluted, gem, prism, lens, mug, bunny)")
+        for bg in ("monitor", "dark"):
+            md += paired_table([r for r in E_added["E1"] + E_added["E3"] if r["background"] == bg],
+                               base, ORDER, METRICS, f"E1 added objects, {bg} lighting")
+        md.append("\n## E1 on the original 9 objects")
+        for bg in ("monitor", "dark"):
+            md += paired_table([r for r in E["E1"] + E["E3"] if r["background"] == bg and r["shape"] not in NEW],
+                               base, ORDER, METRICS, f"E1 original objects, {bg} lighting")
+    if E["E11"]:
+        md.append("\n## E11: glass types (monitor lighting, 18 objects × 9 views)")
+        for mat in ("tinted", "frosted"):
+            md += paired_table([r for r in E["E11"] if r["material"] == mat], base, ORDER, METRICS, f"E11, {mat} glass")
+
+    if E["K1"]:
+        md.append("\n## K1: kitchen scenes (8 glassware objects × 8 HDRI interiors × 2 clutter layouts × 10 views)")
+        md += paired_table(E["K1"], base, ORDER, METRICS, "K1, all kitchen captures")
+        envs = sorted({r["env"] for r in E["K1"]})
+        for facet, vals in (("env", envs), ("shape", sorted({r["shape"] for r in E["K1"]}))):
+            md.append(f"\n### K1 depth r by {facet}")
+            encs = [e for e in ORDER if any(r["encoding"] == e for r in E["K1"])]
+            md.append("| input | " + " | ".join(vals) + " |")
+            md.append("|---|" + "---|" * len(vals))
+            for e in encs:
+                md.append(f"| {e} | " + " | ".join(
+                    f"{np.mean([r['depth_pearson_r'] for r in E['K1'] if r['encoding'] == e and r[facet] == v]):.2f}" for v in vals) + " |")
+    if E["W1"]:
+        md.append("\n## W1: filled vessels in kitchens (same layouts and views as the empty seed-0 captures)")
+        k1 = {(r["capture"], r["encoding"]): r for r in E["K1"]}
+        for liq in ("water", "wine"):
+            rows = [r for r in E["W1"] if r["liquid"] == liq]
+            if not rows:
+                continue
+            md += paired_table(rows, base, ORDER, METRICS, f"W1, {liq}")
+            md.append(f"\n{liq} vs the same empty glass (depth r, paired by scene and view):")
+            md.append("| input | empty | filled | n |")
+            md.append("|---|---|---|---|")
+            for e in [e for e in ORDER if any(r["encoding"] == e for r in rows)]:
+                pairs = [(k1[(r["capture"].replace(f"/{liq}_", "/glass_"), e)]["depth_pearson_r"], r["depth_pearson_r"])
+                         for r in rows if r["encoding"] == e and (r["capture"].replace(f"/{liq}_", "/glass_"), e) in k1]
+                if pairs:
+                    a = np.array(pairs)
+                    md.append(f"| {e} | {a[:, 0].mean():.3f} | {a[:, 1].mean():.3f} | {len(a)} |")
+    if E["K4"]:
+        md.append("\n## K4: sensor noise in kitchens (depth r)")
+        sig = sorted({r["noise"] for r in E["K4"]})
+        caps = {r["capture"] for r in E["K4"]}
+        k1 = {(r["capture"], r["encoding"]): r for r in E["K1"]}
+        md.append("| input | σ=0 | " + " | ".join(f"σ={x}" for x in sig) + " |")
+        md.append("|---|---|" + "---|" * len(sig))
+        for e in [e for e in ORDER if any(r["encoding"] == e for r in E["K4"])]:
+            ys = [np.mean([k1[(c, e)]["depth_pearson_r"] for c in caps if (c, e) in k1])]
+            ys += [np.mean([r["depth_pearson_r"] for r in E["K4"] if r["encoding"] == e and r["noise"] == x]) for x in sig]
+            md.append(f"| {e} | " + " | ".join(f"{y:.3f}" for y in ys) + " |")
+
+    if E["F1"]:
+        md.append("\n## F1: single-view fusion (all rows re-scored through the same depth -> normals path)")
+        fb = {(r["capture"], 0.0): r for r in E["F1"] if r["encoding"] == "single:rgb"}
+        names = list(dict.fromkeys(r["encoding"] for r in E["F1"]))
+        for bg in ("monitor", "dark", "textured", "kitchen"):
+            rows = [r for r in E["F1"] if r["background"] == bg]
+            if rows:
+                md += paired_table(rows, fb, names, METRICS, f"F1, {bg} lighting (Δ vs single:rgb)")
+    FV = load(out / "fusion_multiview.jsonl")
+    if FV:
+        md.append("\n## F7: multi-view fusion (Δ vs single:rgb)")
+        for r in FV:
+            r["noise"] = 0
+        fb = {(r["set"], 0): r for r in FV if r["encoding"] == "single:rgb"}
+        names = list(dict.fromkeys(r["encoding"] for r in FV))
+        for bg in ("monitor", "textured", "kitchen"):
+            rows = [r for r in FV if r["background"] == bg]
+            if rows:
+                md += paired_table(rows, fb, names, MV_METRICS, f"F7, {bg}", key="set")
+
     (out / "tables.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
 
