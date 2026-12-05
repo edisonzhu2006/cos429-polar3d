@@ -69,6 +69,8 @@ def main():
     ap.add_argument("--kitchen-dir", default="data/kitchen", help="hdri/*.hdr and tex/*.jpg (Poly Haven, CC0)")
     ap.add_argument("--hdris", nargs="+", default=None, help="kitchen: HDRI names (default: all in kitchen-dir/hdri)")
     ap.add_argument("--clutter-seeds", type=int, nargs="+", default=[0])
+    ap.add_argument("--fill", type=float, default=0.0, help="kitchen: liquid level, fraction of the cavity height")
+    ap.add_argument("--liquid", choices=["water", "wine"], default="water")
     ap.add_argument("--variant", help="Mitsuba variant (default: fastest *_spectral_polarized available)")
     args = ap.parse_args()
 
@@ -119,14 +121,16 @@ def render_kitchen(args, mi):
                 for az in args.cam_az:
                     for el in args.cam_el:
                         for i, mat in enumerate(args.materials):
+                            tag = args.liquid if args.fill > 0 else mat  # glass_* = empty, water_* / wine_* = filled
+                            out = Path(args.out) / f"{shape}_kitchen" / f"{tag}_{h}_s{seed}_az{int(az):+d}_el{int(el)}"
                             cfg = SceneConfig(shape=shape, material=mat, ior=args.ior, background="kitchen",
                                               size=args.size, spp=args.spp, camera_azimuth_deg=az, elevation_deg=el,
                                               scene="kitchen", hdri=str(kd / "hdri" / f"{h}_2k.hdr"), hdri_rot_deg=rot,
-                                              counter_tex=str(tex), clutter_seed=1000 * hi + seed)
+                                              counter_tex=str(tex), clutter_seed=1000 * hi + seed,
+                                              fill=args.fill, liquid=args.liquid)
                             t0 = time.time()
                             S = render_stokes(mi, cfg, seed=i)
                             gt = render_gt(mi, cfg)
-                            out = Path(args.out) / f"{shape}_kitchen" / f"{mat}_{h}_s{seed}_az{int(az):+d}_el{int(el)}"
                             write_capture(out, S, gt, args.angles, cfg, args.noise, seed=i)
                             print(f"{out}  ({time.time() - t0:.1f}s, visible {gt['mask'].mean() * 100:.1f}%)", flush=True)
 

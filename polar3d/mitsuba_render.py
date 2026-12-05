@@ -241,7 +241,39 @@ PROCEDURAL = ("torus", "knot", "ellipsoid", "fluted", "gem", "prism", "lens", "m
 SHAPES = ("sphere", "cube") + LATHE_SHAPES + PROCEDURAL
 
 
-def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_path: str | None = None) -> dict:
+LIQUIDS = {
+    "water": {"type": "dielectric", "int_ior": 1.333, "ext_ior": 1.0},
+    "wine": {"type": "dielectric", "int_ior": 1.34, "ext_ior": 1.0,
+             "specular_transmittance": {"type": "rgb", "value": [0.45, 0.03, 0.08]}},
+}
+
+
+def liquid_profile(shape: str, fill: float, gap: float = 0.003):
+    """Closed lathe profile of liquid filling a vessel's cavity to `fill` (fraction of cavity height).
+    The cavity is segment 3 of the vessel profile (inner wall, top -> bottom). The liquid stays `gap`
+    inside the wall: Mitsuba cannot nest dielectrics, so a thin air gap stands in for the glass/water
+    interface (small error in the Fresnel terms at that interface)."""
+    inner = np.asarray(_profiles()["cup" if shape == "mug" else shape][3], float)[::-1]  # bottom -> top
+    y0, y1 = inner[:, 1].min(), inner[:, 1].max()
+    yf = y0 + fill * (y1 - y0)
+    ys = np.linspace(y0 + gap, yf, 30)
+    order = np.argsort(inner[:, 1])
+    r = np.interp(ys, inner[order, 1], inner[order, 0]) - gap
+    r = np.clip(r, 0.0, None)
+    # axis -> along the bottom -> up the wall -> across the surface -> axis (counter-clockwise: outward)
+    return [[(0.0, ys[0]), (r[0], ys[0])], list(zip(r, ys)), [(r[-1], ys[-1]), (0.0, ys[-1])]]
+
+
+def object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_path: str | None = None,
+                  fill: float = 0.0, liquid: str = "water") -> dict:
+    out = _object_shapes(mi, shape, bsdf, rotation_deg, mesh_path)
+    if fill > 0:
+        for k, seg in enumerate(liquid_profile(shape, fill)):
+            out[f"liquid{k}"] = _lathe_segment(mi, f"liquid{k}", seg, LIQUIDS[liquid], rotation_deg)
+    return out
+
+
+def _object_shapes(mi, shape: str, bsdf: dict, rotation_deg: float = 0.0, mesh_path: str | None = None) -> dict:
     """Scene-dict entries for one object resting on y = 0, rotated about y (the turntable)."""
     T = mi.ScalarTransform4f
     rot = T().rotate([0, 1, 0], rotation_deg)
@@ -300,7 +332,8 @@ class SceneConfig:
     hdri_rot_deg: float = 0.0          # kitchen: rotation of the environment about +y
     counter_tex: str | None = None     # kitchen: countertop diffuse texture (.jpg)
     clutter_seed: int = 0              # kitchen: random layout of the opaque clutter objects
-
+    fill: float = 0.0                  # liquid level as a fraction of the vessel's cavity height (0 = empty)
+    liquid: str = "water"              # water | wine
 
 
 def _camera(cfg: SceneConfig):
@@ -449,7 +482,7 @@ def build_scene(mi, cfg: SceneConfig, object_only: bool = False):
             "sampler": {"type": "independent", "sample_count": cfg.spp},
         },
     }
-    scene.update(object_shapes(mi, cfg.shape, _bsdf(cfg), cfg.rotation_deg, cfg.mesh_path))
+    scene.update(object_shapes(mi, cfg.shape, _bsdf(cfg), cfg.rotation_deg, cfg.mesh_path, cfg.fill, cfg.liquid))
     if object_only:
         return mi.load_dict(scene)
     if cfg.scene == "kitchen":
