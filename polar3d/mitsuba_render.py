@@ -88,6 +88,11 @@ def _profiles():
     r_out = 0.025 + 0.20 * np.sin(np.pi * np.clip((yb - 0.45) / 0.36, 0, 0.5)) ** 0.9 - 0.04 * np.clip((yb - 0.75) / 0.2, 0, 1)
     bowl_out = list(zip(r_out, yb))
     bowl_in = [(r - 0.012, y) for r, y in bowl_out[::-1] if y >= 0.49] + [(0, 0.49)]
+    # storage jar: straight wall, short shoulder to a wide mouth
+    shapes["jar"] = vessel(lambda y: 0.22 - 0.05 * np.clip((y - 0.5) / 0.08, 0, 1), 0.66, 0.018, 0.04)
+    # carafe: round body, long narrow neck
+    shapes["carafe"] = vessel(lambda y: np.where(y < 0.62, 0.09 + 0.17 * np.sin(np.pi * np.clip(y / 0.7, 0, 1)) ** 0.8,
+                                                 0.075 + 0.01 * (y - 0.62)), 1.05, 0.014, 0.04, n=60)
     shapes["wineglass"] = [[(0, 0), (0.2, 0), (0.2, 0.012), (0.03, 0.035), (0.025, 0.45)],
                            bowl_out, [bowl_out[-1], bowl_in[0]], bowl_in]
     return shapes
@@ -290,6 +295,11 @@ class SceneConfig:
     camera_azimuth_deg: float = 0.0    # camera orbits the object (light and object stay put)
     light: str = "softbox"             # softbox (lighting A) | monitor (lighting B, behind the object)
     light_pol_deg: float | None = None # monitor only: linear polarizer angle on the monitor; None = unpolarized
+    scene: str = "lab"                 # lab (ground + backdrop/monitor) | kitchen (HDRI + counter + clutter)
+    hdri: str | None = None            # kitchen: path to an equirectangular .hdr (lighting + background)
+    hdri_rot_deg: float = 0.0          # kitchen: rotation of the environment about +y
+    counter_tex: str | None = None     # kitchen: countertop diffuse texture (.jpg)
+    clutter_seed: int = 0              # kitchen: random layout of the opaque clutter objects
 
 
 
@@ -338,6 +348,94 @@ def _texture(mi, cfg: SceneConfig):
     return {"type": "bitmap", "bitmap": mi.Bitmap(img), "filter_type": "bilinear"}
 
 
+def _pp(rgb, alpha=0.2):  # glossy dielectric-coated opaque material (ceramic, fruit skin, painted wood)
+    return {"type": "pplastic", "diffuse_reflectance": {"type": "rgb", "value": list(rgb)}, "alpha": alpha}
+
+
+def _clutter_item(mi, kind, rng, name, x, z):
+    """One opaque kitchen object at (x, 0, z). Returns (scene entries, footprint radius)."""
+    T = mi.ScalarTransform4f
+    rot = float(rng.uniform(0, 360))
+
+    def lathe(profile, scale, bsdf):
+        out = {}
+        for k, seg in enumerate(_profiles()[profile]):
+            seg = [(r * scale, y * scale) for r, y in seg]
+            m = _lathe_segment(mi, f"{name}_{k}", seg, bsdf, rot, n_theta=96)
+            out[f"{name}_{k}"] = m
+        return out
+
+    ceramic = [(0.85, 0.82, 0.75), (0.25, 0.45, 0.7), (0.75, 0.3, 0.25), (0.3, 0.3, 0.32), (0.9, 0.9, 0.9)]
+    if kind == "mug":
+        s_ = float(rng.uniform(0.38, 0.45)); b = _pp(ceramic[rng.integers(len(ceramic))], 0.1)
+        return _shift(mi, lathe("cup", s_, b), x, z, b), 0.34 * s_ + 0.05
+    if kind == "bowl":
+        s_ = float(rng.uniform(0.6, 0.8)); b = _pp(ceramic[rng.integers(len(ceramic))], 0.1)
+        return _shift(mi, lathe("bowl", s_, b), x, z, b), 0.44 * s_
+    if kind == "plate":
+        s_ = 1.0; b = _pp(ceramic[rng.integers(len(ceramic))], 0.08)
+        seg = [[(0, 0), (0.3, 0)], [(0.3, 0), (0.3, 0.025)], [(0.3, 0.025), (0, 0.025)]]
+        d = {f"{name}_{k}": _lathe_segment(mi, f"{name}_{k}", g, b, 0, n_theta=96) for k, g in enumerate(seg)}
+        return _shift(mi, d, x, z, b), 0.3
+    if kind == "bottle":  # opaque dark wine bottle
+        s_ = float(rng.uniform(0.75, 0.9)); b = _pp((0.03, 0.08, 0.04), 0.05)
+        return _shift(mi, lathe("bottle", s_, b), x, z, b), 0.27 * s_
+    if kind == "can":
+        b = {"type": "roughconductor", "material": "Al", "alpha": 0.15}
+        seg = [[(0, 0), (0.07, 0)], [(0.07, 0), (0.07, 0.25)], [(0.07, 0.25), (0, 0.25)]]
+        d = {f"{name}_{k}": _lathe_segment(mi, f"{name}_{k}", g, b, 0, n_theta=64) for k, g in enumerate(seg)}
+        return _shift(mi, d, x, z, b), 0.08
+    if kind == "fruit":
+        r = float(rng.uniform(0.08, 0.12))
+        col = [(0.95, 0.45, 0.05), (0.7, 0.05, 0.05), (0.35, 0.65, 0.1), (0.95, 0.85, 0.15)][rng.integers(4)]
+        return {name: {"type": "sphere", "radius": r, "center": [x, r, z], "bsdf": _pp(col, 0.25)}}, r
+    if kind == "board":  # cutting board, lying flat
+        w, l_ = float(rng.uniform(0.3, 0.4)), float(rng.uniform(0.22, 0.3))
+        return {name: {"type": "cube", "bsdf": _pp((0.55, 0.38, 0.22), 0.3),
+                       "to_world": T().translate([x, 0.02, z]) @ T().rotate([0, 1, 0], rot) @ T().scale([w, 0.02, l_])}}, max(w, l_)
+    raise ValueError(kind)
+
+
+def _shift(mi, d, x, z, bsdf):
+    out = {}
+    for k, m in d.items():
+        pr = mi.traverse(m)
+        v = np.array(pr["vertex_positions"]).reshape(-1, 3) + [x, 0, z]
+        f = np.array(pr["faces"]).reshape(-1, 3)
+        out[k] = _mk_mesh(mi, k, v, f, bsdf)
+    return out
+
+
+CLUTTER = ("mug", "bowl", "plate", "bottle", "can", "fruit", "fruit", "board")
+
+
+def _kitchen(mi, cfg: SceneConfig) -> dict:
+    """HDRI kitchen: environment light + background, glossy textured counter, opaque clutter placed
+    behind and beside the glass object (never between it and the camera orbit, |az| <= 45 deg)."""
+    T = mi.ScalarTransform4f
+    rng = np.random.default_rng(cfg.clutter_seed)
+    out = {"env": {"type": "envmap", "filename": cfg.hdri,
+                   "to_world": T().rotate([0, 1, 0], cfg.hdri_rot_deg)}}
+    counter_bsdf = {"type": "pplastic", "alpha": 0.15,
+                    "diffuse_reflectance": {"type": "bitmap", "filename": cfg.counter_tex,
+                                            "to_uv": mi.ScalarTransform4f().scale([3, 3, 1])}}
+    out["counter"] = {"type": "rectangle", "to_world": T().translate([0, 0, -0.5]) @ T().rotate([1, 0, 0], -90) @ T().scale([3, 1.6, 1]),
+                      "bsdf": counter_bsdf}
+    placed = [(0.0, 0.0, 0.42)]  # the glass object's footprint
+    items = list(rng.choice(CLUTTER, size=int(rng.integers(5, 8)), replace=True))
+    for i, kind in enumerate(items):
+        for _ in range(60):
+            if rng.random() < 0.6:  # behind the object: seen through the glass
+                x, z = rng.uniform(-1.1, 1.1), rng.uniform(-1.6, -0.55)
+            else:                   # beside it
+                x, z = rng.choice([-1, 1]) * rng.uniform(0.75, 1.25), rng.uniform(-0.6, 0.0)
+            d, r = _clutter_item(mi, kind, np.random.default_rng(rng.integers(1 << 30)), f"clutter{i}", x, z)
+            if all(np.hypot(x - px, z - pz) > r + pr + 0.03 for px, pz, pr in placed):
+                placed.append((x, z, r)); out.update(d)
+                break
+    return out
+
+
 def build_scene(mi, cfg: SceneConfig, object_only: bool = False):
     T = mi.ScalarTransform4f
     o, t, up = _camera(cfg)
@@ -353,6 +451,10 @@ def build_scene(mi, cfg: SceneConfig, object_only: bool = False):
     }
     scene.update(object_shapes(mi, cfg.shape, _bsdf(cfg), cfg.rotation_deg, cfg.mesh_path))
     if object_only:
+        return mi.load_dict(scene)
+    if cfg.scene == "kitchen":
+        scene.update(_kitchen(mi, cfg))
+        scene["integrator"] = {"type": "stokes", "integrator": {"type": "path", "max_depth": 16}}
         return mi.load_dict(scene)
     tex = _texture(mi, cfg)
     scene["ground"] = {"type": "rectangle", "to_world": T().rotate([1, 0, 0], -90).scale(4),
@@ -424,6 +526,13 @@ def render_gt(mi, cfg: SceneConfig) -> dict:
     nc /= np.maximum(np.linalg.norm(nc, axis=-1, keepdims=True), 1e-12)
     nc[~mask] = 0.0
     depth = np.where(mask, (p - o) @ f, np.nan)
+    if cfg.scene == "kitchen":  # clutter may hide parts of the object: keep only visible object pixels
+        full = np.array(mi.render(build_scene(mi, cfg), integrator=mi.load_dict({"type": "aov", "aovs": "p:position"}),
+                                  spp=1), dtype=np.float64)[..., -3:]
+        d_full = (full - o) @ f
+        mask = mask & (np.abs(d_full - np.nan_to_num(depth)) < 1e-3)
+        nc[~mask] = 0.0
+        depth = np.where(mask, depth, np.nan)
     return {"normals": nc, "depth": depth, "mask": mask, "K": intrinsics(cfg)}
 
 

@@ -65,11 +65,17 @@ def main():
                     help="monitor polarizer angles in deg, or 'none' for unpolarized (one capture each)")
     ap.add_argument("--cam-az", type=float, nargs="+", default=[0], help="camera orbit azimuths in deg")
     ap.add_argument("--cam-el", type=float, nargs="+", default=[30], help="camera elevations in deg")
+    ap.add_argument("--scene", choices=["lab", "kitchen"], default="lab")
+    ap.add_argument("--kitchen-dir", default="data/kitchen", help="hdri/*.hdr and tex/*.jpg (Poly Haven, CC0)")
+    ap.add_argument("--hdris", nargs="+", default=None, help="kitchen: HDRI names (default: all in kitchen-dir/hdri)")
+    ap.add_argument("--clutter-seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--variant", help="Mitsuba variant (default: fastest *_spectral_polarized available)")
     args = ap.parse_args()
 
     mi = init_mitsuba(args.variant)
     print(f"mitsuba {mi.__version__}, variant {mi.variant()}")
+    if args.scene == "kitchen":
+        return render_kitchen(args, mi)
     shapes = [Path(args.mesh).stem] if args.mesh else args.shapes
     lights = [None if a == "none" else float(a) for a in (args.light_angles or ["none"])]
     for shape in shapes:
@@ -97,6 +103,32 @@ def main():
                                 print(f"{out}  ({time.time() - t0:.1f}s)", flush=True)
             if args.light == "monitor":
                 break  # background setting does not apply to the monitor setup
+
+
+def render_kitchen(args, mi):
+    """<out>/<shape>_kitchen/<mat>_<hdri>_s<seed>_az<az>_el<el>/ ; one counter texture and HDRI
+    rotation per (hdri, seed), so all views of a layout share the same scene (multi-view sets)."""
+    kd = Path(args.kitchen_dir)
+    hdris = args.hdris or sorted(p.name.replace("_2k.hdr", "") for p in (kd / "hdri").glob("*_2k.hdr"))
+    texs = sorted((kd / "tex").glob("*.jpg"))
+    for shape in args.shapes:
+        for hi, h in enumerate(hdris):
+            for seed in args.clutter_seeds:
+                rng = np.random.default_rng(1000 * hi + seed)
+                tex, rot = texs[(hi + seed) % len(texs)], float(rng.uniform(0, 360))
+                for az in args.cam_az:
+                    for el in args.cam_el:
+                        for i, mat in enumerate(args.materials):
+                            cfg = SceneConfig(shape=shape, material=mat, ior=args.ior, background="kitchen",
+                                              size=args.size, spp=args.spp, camera_azimuth_deg=az, elevation_deg=el,
+                                              scene="kitchen", hdri=str(kd / "hdri" / f"{h}_2k.hdr"), hdri_rot_deg=rot,
+                                              counter_tex=str(tex), clutter_seed=1000 * hi + seed)
+                            t0 = time.time()
+                            S = render_stokes(mi, cfg, seed=i)
+                            gt = render_gt(mi, cfg)
+                            out = Path(args.out) / f"{shape}_kitchen" / f"{mat}_{h}_s{seed}_az{int(az):+d}_el{int(el)}"
+                            write_capture(out, S, gt, args.angles, cfg, args.noise, seed=i)
+                            print(f"{out}  ({time.time() - t0:.1f}s, visible {gt['mask'].mean() * 100:.1f}%)", flush=True)
 
 
 if __name__ == "__main__":
