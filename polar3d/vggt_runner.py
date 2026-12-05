@@ -110,5 +110,8 @@ def run_vggt_multi(images_srgb: list, width: int = 518, device: str | None = Non
         t = torch.from_numpy(np.ascontiguousarray(a)).float().permute(0, 3, 1, 2)
         return F.interpolate(t, size=(H, W), mode="bilinear", align_corners=False).permute(0, 2, 3, 1).numpy()
 
+    Ks = K[0].float().cpu().numpy().copy()  # intrinsics rescaled to the input grid
+    Ks[:, 0] *= W / width
+    Ks[:, 1] *= H / h
     return {"points": up(P), "depth": up(depth)[..., 0], "conf": up(conf[..., None])[..., 0],
-            "extrinsics": E[0].float().cpu().numpy()}
+            "extrinsics": E[0].float().cpu().numpy(), "intrinsics": Ks}
