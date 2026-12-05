@@ -126,6 +126,11 @@ EXPERIMENTS = {
     "E6": (["main/*_textured/glass_*"], MAIN + VIS + ["hsv_oracle_dgate"], [0.0]),
     "E8": (["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/glass_*"], ["gt_mask_tint", "gt_mask_bg_black", "gt_normals_rgb"], [0.0]),
 }
+EXPERIMENTS["E11"] = (["main/*_monitor/tinted_*", "main/*_monitor/frosted_*"], MAIN + VIS, [0.0])
+# kitchen scenes (HDRI interiors, glossy counter, clutter): the realistic setting
+EXPERIMENTS["K1"] = (["kitchen/*_kitchen/glass_*"], MAIN + VIS + ["hsv_oracle_dgate", "gt_mask_tint", "gt_normals_rgb"], [0.0])
+EXPERIMENTS["K4"] = ([f"kitchen/*_kitchen/glass_*_az{a}_el35" for a in ("-20", "+0", "+20")],
+                     ["rgb", "glare_only", "int_aolp_hsv", "hsv_tint", "hsv_oracle"], [0.005, 0.01, 0.02])
 EXPERIMENTS["E9"] = (EXPERIMENTS["E4"][0], [f"{e}+blur{px}" for e in ("glare_only", "int_aolp_hsv", "hsv_tint")
                                           for px in (1.5, 3)], [0.005, 0.01, 0.02])
 FIG_VIEWS = ("_az+0_el35", "_az-30_el20")  # save images + predictions for these views
@@ -139,7 +144,8 @@ def capture_info(cap: Path, root: Path) -> dict:
     meta = json.loads(find(cap, "meta.json").read_text())
     return {"capture": str(cap.relative_to(root)), "shape": meta["shape"], "material": meta["material"],
             "light": meta["light"], "background": meta["background"] if meta["light"] == "softbox" else "monitor",
-            "ior": meta["ior"], "az": meta["camera_azimuth_deg"], "el": meta["elevation_deg"]}
+            "ior": meta["ior"], "az": meta["camera_azimuth_deg"], "el": meta["elevation_deg"],
+            "env": Path(meta.get("hdri") or "").stem.replace("_2k", ""), "clutter_seed": meta.get("clutter_seed", 0)}
 
 
 def score(pred: dict, gt: dict) -> dict:
@@ -171,7 +177,7 @@ def main():
 
     for exp in args.exp:
         globs, encs, noises = EXPERIMENTS[exp]
-        caps = sorted({c for g in globs for c in root.glob(g) if find(c, "stokes.npz").exists()})
+        caps = sorted({c for g in globs for c in root.glob(g) if find(c, "meta.json").exists()})
         print(f"== {exp}: {len(caps)} captures x {len(encs)} encodings x {len(noises)} noise", flush=True)
         t0, n_new = time.time(), 0
         for cap in caps:

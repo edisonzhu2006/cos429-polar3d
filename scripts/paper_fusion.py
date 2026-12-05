@@ -36,7 +36,7 @@ from polar3d.polarization import collapse_channels, dolp
 SRC = ["rgb", "glare_only", "hsv_tint", "int_aolp_hsv"]
 REF = "hsv_tint"
 PAIRS = [("glare_only", "hsv_tint"), ("glare_only", "rgb"), ("int_aolp_hsv", "hsv_tint")]
-F1_GLOBS = ["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/glass_*"]
+F1_GLOBS = ["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/glass_*", "kitchen/*_kitchen/glass_*"]
 
 
 def align(z, z_ref, m):
@@ -128,7 +128,7 @@ def world_points(depth, E, K):
 def run_f7(args, root, out, run_vggt_multi):
     res = out / "fusion_multiview.jsonl"
     done = {(r["set"], r["encoding"]) for r in map(json.loads, res.read_text().splitlines())} if res.exists() else set()
-    sets = discover_sets(root, ("_monitor", "_textured"))
+    sets = discover_sets(root, ("_monitor", "_textured", "_kitchen"))
     print(f"== F7: {len(sets)} sets", flush=True)
     t0, n = time.time(), 0
     for name, caps in sets:

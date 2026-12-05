@@ -52,11 +52,24 @@ def rot_deg(Ra, Rb):
     return float(np.degrees(np.arccos(np.clip((np.trace(Ra @ Rb.T) - 1) / 2, -1, 1))))
 
 
-def discover_sets(root: Path, kinds=("_monitor", "_dark", "_textured")):
-    """Multi-view sets: fixed azimuth arcs per elevation."""
+def discover_sets(root: Path, kinds=("_monitor", "_dark", "_textured", "_kitchen")):
+    """Multi-view sets: lab scenes use fixed az arcs per elevation; kitchen scenes group views by
+    (environment, clutter seed, elevation) over az -40..40 in 20-deg steps."""
+    import re
     sets = []
-    for scene in sorted(root.glob("main/*")):
+    for scene in sorted(list(root.glob("main/*")) + list(root.glob("kitchen/*"))):
         if not scene.name.endswith(kinds):
+            continue
+        if scene.name.endswith("_kitchen"):
+            groups = {}
+            for c in scene.glob("glass_*_az*_el*"):
+                m = re.match(r"(glass_.+_s\d+)_az([-+]\d+)_el(\d+)$", c.name)
+                if m:
+                    groups.setdefault((m.group(1), int(m.group(3))), {})[int(m.group(2))] = c
+            for (stem, el), by_az in sorted(groups.items()):
+                caps = [by_az[a] for a in sorted(by_az)]
+                if len(caps) == 5 and all((c / "meta.json").exists() for c in caps):  # meta is written last
+                    sets.append((f"{scene.name}/{stem}_el{el}", caps))
             continue
         az, els = ((-30, 0, 30), (20, 35, 50)) if scene.name.endswith("_textured") else (AZ, EL)
         for el in els:
