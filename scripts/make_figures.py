@@ -1,8 +1,16 @@
-"""Build every paper figure from the results files into figures/ (PNG + PDF).
+"""Build the paper figures (PNG + PDF) from the evaluation results.
 
-Figures whose data is not there yet are skipped with a note, so re-running after new results
-arrive fills them in. Each input has one fixed color in every figure.
+Reads ``<results>/results.jsonl`` (VGGT), ``results_da2.jsonl`` / ``results_moge2.jsonl``
+(cross-model), ``multiview.jsonl`` (E7), ``fusion_multiview_v2.jsonl`` (F7) and the saved
+point-cloud samples in ``<results>/multiview/``; the input gallery also re-encodes two captures
+from ``--data``. Writes ``fig01``-``fig14`` into ``--out`` plus a ``README.md`` index that lists
+which figures were built and which were skipped because their results do not exist yet.
 
+Error bars are 95% bootstrap CIs of the mean over captures (unpaired, unlike the tables in
+``paper_tables.py``). Lab rows of shapes outside the original nine are left out everywhere so the
+figures match the main grid.
+
+Usage:
     python scripts/make_figures.py --results outputs/paper --data data/paper --out figures
 """
 import argparse
@@ -34,11 +42,13 @@ plt.rcParams.update({"font.size": 8, "axes.edgecolor": MUTED, "axes.labelcolor":
 
 
 def load(p):
+    """Rows of a JSONL file, or [] if it does not exist yet."""
     p = Path(p)
     return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
 
-def tag(rows):  # liquid + lab/added split, read from the capture name
+def tag(rows):
+    """Add a ``liquid`` field (water / wine / none) from the capture folder's material prefix."""
     for r in rows:
         if "capture" in r:
             n = r["capture"].split("/")[-1].split("_")[0]
@@ -47,6 +57,7 @@ def tag(rows):  # liquid + lab/added split, read from the capture name
 
 
 def ci(v, n=4000, seed=0):
+    """(mean, 2.5%, 97.5%) bootstrap CI of the mean of ``v``, ignoring non-finite values; NaNs if < 2 values."""
     v = np.asarray(v, float)
     v = v[np.isfinite(v)]
     if len(v) < 2:
@@ -56,6 +67,7 @@ def ci(v, n=4000, seed=0):
 
 
 def save(fig, out, name, made):
+    """Save ``fig`` as PNG and PDF, close it, and record its name for the README index."""
     for ext in ("png", "pdf"):
         fig.savefig(out / f"{name}.{ext}", dpi=200)
     plt.close(fig)
@@ -63,7 +75,7 @@ def save(fig, out, name, made):
 
 
 def bars(ax, groups, encs, metric, rows_of, ylabel, colors=None, labels=None):
-    """Grouped bars with 95% CIs. groups: list of (label, rows)."""
+    """Grouped bar chart with CI error bars: one group per ``(label, rows)`` in ``groups``, one bar per encoding."""
     w = 0.8 / len(encs)
     for i, e in enumerate(encs):
         stats = [ci([r[metric] for r in rows_of(g) if r["encoding"] == e]) for _, g in groups]
@@ -89,6 +101,7 @@ def main():
     RM = {"VGGT": R, "Depth Anything V2": tag(load(res / "results_da2.jsonl")), "MoGe-2": tag(load(res / "results_moge2.jsonl"))}
     MV = load(res / "multiview.jsonl")
     FV = load(res / "fusion_multiview_v2.jsonl")
+    # VGGT rows by experiment, lab captures restricted to the original 9 shapes
     E = defaultdict(list)
     for r in R:
         lab = r["capture"].startswith("main/")
@@ -96,11 +109,11 @@ def main():
             E[r["exp"]].append(r)
     made, skipped = [], []
 
-    # ---- 1. encodings gallery: what each input looks like (lab cup + kitchen glass)
     try:
         import sys
         sys.path.insert(0, str(Path(__file__).parent))
         from paper_eval import encode
+        # fixed example captures: a backlit lab bottle and a kitchen wine glass
         caps = [Path(args.data) / "main/bottle_monitor/glass_v000_az+0_el35"]
         caps += sorted((Path(args.data) / "kitchen/wineglass_kitchen").glob("glass_warm_bar_s0_az+0_el20"))[:1]
         caps = [c for c in caps if (c / "stokes.npz").exists()]
@@ -120,21 +133,20 @@ def main():
             save(fig, out, "fig01_inputs_gallery", made)
         else:
             skipped.append("fig01_inputs_gallery (no captures)")
-    except Exception as ex:  # noqa: BLE001
+    except Exception as ex:
         skipped.append(f"fig01_inputs_gallery ({ex})")
 
-    # ---- 2. E1 main result
     if E["E1"]:
         fig, axs = plt.subplots(1, 2, figsize=(7.2, 2.4))
         groups = [("backlit monitor", "monitor"), ("front softbox", "dark")]
-        e1 = E["E1"] + [r for r in E["E3"] if r["encoding"] == "hsv_tint"]  # tint rows come from E3, same captures
+        # E1 has no hsv_tint runs; the tint rows on the same captures come from E3
+        e1 = E["E1"] + [r for r in E["E3"] if r["encoding"] == "hsv_tint"]
         g = [(lab, [r for r in e1 if r["background"] == bg]) for lab, bg in groups]
         bars(axs[0], g, MAIN, "depth_pearson_r", lambda x: x, "depth Pearson r  (higher = better)")
         bars(axs[1], g, MAIN, "normal_mean_deg", lambda x: x, "normal error, deg  (lower = better)")
         axs[0].set_ylim(0, 1); axs[0].legend(ncol=3, fontsize=7, loc="upper right", bbox_to_anchor=(2.2, 1.25))
         fig.suptitle("E1  Glass, 9 objects × 25 views (VGGT)", y=1.12, fontsize=9, fontweight="bold")
         save(fig, out, "fig02_E1_main", made)
-        # by elevation
         fig, ax = plt.subplots(figsize=(3.6, 2.4))
         els = sorted({r["el"] for r in E["E1"]})
         for e in MAIN:
@@ -143,7 +155,6 @@ def main():
         ax.set_xlabel("camera elevation (deg)"); ax.set_ylabel("depth Pearson r"); ax.yaxis.grid(True, color=GRID, lw=0.6)
         ax.legend(fontsize=6, ncol=2); ax.set_title("E1 by camera elevation")
         save(fig, out, "fig03_E1_by_elevation", made)
-        # by shape
         fig, ax = plt.subplots(figsize=(7.2, 2.4))
         bars(ax, [(s, [r for r in e1 if r["shape"] == s]) for s in ORIG9], CORE, "depth_pearson_r", lambda x: x, "depth Pearson r")
         ax.legend(ncol=4, fontsize=7); ax.set_title("E1 by object (both lightings)")
@@ -151,12 +162,12 @@ def main():
     else:
         skipped.append("fig02-04 E1")
 
-    # ---- 5. E3 + E8: why it works (controls and GT bounds), monitor lighting
     ctrl = [r for r in E["E3"] + E["E8"] + E["E1"] if r["background"] == "monitor"]
     if E["E3"] and E["E8"]:
         order = ["rgb", "int_aolp_hsv", "hsv_shuffle", "hsv_rot90", "hsv_tint", "hsv_oracle_dgate", "gt_mask_tint",
                  "glare_only", "gt_mask_bg_black", "gt_normals_rgb"]
         order = [e for e in order if any(r["encoding"] == e for r in ctrl)]
+        # blue = AoLP-colored variants, green = tint, orange = background removal
         col = {e: "#2a78d6" for e in ("int_aolp_hsv", "hsv_shuffle", "hsv_rot90", "hsv_oracle_dgate")}
         col.update({"rgb": COLOR["rgb"], "hsv_tint": COLOR["hsv_tint"], "gt_mask_tint": "#7fbf7f",
                     "glare_only": COLOR["glare_only"], "gt_mask_bg_black": "#f2a27f", "gt_normals_rgb": "#3d3d3a"})
@@ -175,7 +186,6 @@ def main():
     else:
         skipped.append("fig05 controls")
 
-    # ---- 6. robustness: opaque, IOR, textured backdrop
     if E["E2"] or E["E5"] or E["E6"]:
         groups = []
         for mat in ("black", "twin"):
@@ -189,13 +199,13 @@ def main():
         ax.set_ylim(0, 1.05); ax.legend(ncol=4, fontsize=7, loc="lower right"); ax.set_title("Robustness (VGGT)")
         save(fig, out, "fig06_robustness", made)
 
-    # ---- 7. noise (lab E4 + kitchen K4)
     for exp, ref_exps, name, title in (("E4", ("E1", "E3"), "fig07_noise_lab", "Sensor noise, lab glass"),
                                        ("K4", ("K1",), "fig07b_noise_kitchen", "Sensor noise, kitchens")):
         if not E[exp]:
             skipped.append(name); continue
         caps = {r["capture"] for r in E[exp]}
         sig = sorted({r["noise"] for r in E[exp]})
+        # sigma = 0 point taken from the noise-free runs on the same captures
         ref = {(r["capture"], r["encoding"]): r for x in ref_exps for r in E[x]}
         fig, ax = plt.subplots(figsize=(3.6, 2.5))
         for e in ["rgb", "glare_only", "int_aolp_hsv", "hsv_tint"]:
@@ -206,7 +216,6 @@ def main():
         ax.yaxis.grid(True, color=GRID, lw=0.6); ax.legend(fontsize=7); ax.set_title(title)
         save(fig, out, name, made)
 
-    # ---- 8. kitchens
     if E["K1"]:
         k = [r for r in E["K1"] if r["liquid"] == "none"]
         fig, axs = plt.subplots(1, 2, figsize=(7.2, 2.4), gridspec_kw={"width_ratios": [1, 3]})
@@ -221,7 +230,6 @@ def main():
     else:
         skipped.append("fig08 kitchens")
 
-    # ---- 9. water / wine vs the same empty glass
     W = [r for r in E["W1"]]
     if W and E["K1"]:
         k1 = {(r["capture"], r["encoding"]): r for r in E["K1"]}
@@ -229,6 +237,7 @@ def main():
         groups = []
         for cond in ("empty", "water", "wine"):
             if cond == "empty":
+                # the empty vessel in the same scene and view as each filled capture
                 caps = {r["capture"].replace("/water_", "/glass_").replace("/wine_", "/glass_") for r in W}
                 groups.append(("empty", [k1[(c, e)] for c in caps for e in CORE if (c, e) in k1]))
             else:
@@ -239,7 +248,6 @@ def main():
     else:
         skipped.append("fig09 liquids")
 
-    # ---- 10. cross-model
     have = {m: rows for m, rows in RM.items() if rows}
     if len(have) > 1:
         fig, axs = plt.subplots(1, 2, figsize=(7.2, 2.4))
@@ -256,7 +264,8 @@ def main():
             ax.set_title(title); ax.set_ylim(0, 1)
         axs[0].legend(ncol=4, fontsize=7, loc="upper left", bbox_to_anchor=(0, 1.32))
         save(fig, out, "fig10_cross_model", made)
-        # black-twin test
+        # black-twin test: glare_only on glass vs the photo of an opaque black copy of the same object and view,
+        # i.e. how close removing transparency gets to the opaque case, per model
         fig, ax = plt.subplots(figsize=(4.4, 2.4))
         labs = ["glass, photo", "glass, glare_only", "black twin, photo"]
         cols = [COLOR["rgb"], COLOR["glare_only"], "#3d3d3a"]
@@ -282,9 +291,9 @@ def main():
     else:
         skipped.append("fig10-11 cross-model")
 
-    # ---- 12. multi-view: 3D error and camera rotation error
     if MV:
         enc = ["rgb", "glare_only", "int_aolp_hsv", "hsv_tint"]
+        # lab sets of the original 9 shapes plus the kitchen vessels that have full 5-view sets
         rows = [r for r in MV if r.get("shape") in ORIG9 + ["jar", "carafe", "mug"]]
         fig, axs = plt.subplots(1, 2, figsize=(7.2, 2.4))
         groups = [(b, [r for r in rows if r["background"] == b]) for b in ("monitor", "kitchen") if any(r["background"] == b for r in rows)]
@@ -292,7 +301,6 @@ def main():
         bars(axs[1], groups, enc, "rot_err_deg", lambda x: x, "camera rotation error, deg ↓")
         axs[0].legend(ncol=4, fontsize=7, loc="upper left", bbox_to_anchor=(0, 1.25))
         save(fig, out, "fig12_multiview", made)
-        # point-cloud example
         pc = sorted((res / "multiview").glob("bottle_monitor__glass_el35__*.npz"))
         if pc:
             sel = [p for e in enc for p in pc if p.stem.endswith("__" + e)]
@@ -302,16 +310,17 @@ def main():
                 ax = fig.add_subplot(1, len(sel) + 1, i + 1, projection="3d")
                 d = d0 if p is None else np.load(p)
                 P = d["gt"] if p is None else d["pred"]
+                # per-point error colored on a 0-10% of bbox diagonal scale; every 8th point drawn
                 c = "#3d3d3a" if p is None else plt.cm.magma(np.clip(d["err"] / 10, 0, 1))
+                # world y is up, so it goes on the plot's z axis; all panels share the GT bounds
                 ax.scatter(P[::8, 0], P[::8, 2], P[::8, 1], s=0.2, c=c if p is None else c[::8])
                 ax.set_title("GT" if p is None else LABEL[p.stem.split("__")[-1]], fontsize=8)
-                G = d0["gt"]; c0, h = G.mean(0), 0.6 * np.ptp(G, axis=0).max()  # same box for every panel
+                G = d0["gt"]; c0, h = G.mean(0), 0.6 * np.ptp(G, axis=0).max()
                 ax.set_xlim(c0[0] - h, c0[0] + h); ax.set_ylim(c0[2] - h, c0[2] + h); ax.set_zlim(c0[1] - h, c0[1] + h)
-                ax.set_box_aspect((1, 1, 1))  # Mitsuba world: y is up
+                ax.set_box_aspect((1, 1, 1))
                 ax.set_axis_off(); ax.view_init(elev=15, azim=-80)
             save(fig, out, "fig13_pointclouds", made)
 
-    # ---- 14. fusion
     F = [r for r in E["F1b"] if not (r["capture"].startswith("main/") and r["shape"] not in ORIG9)]
     if F:
         names = ["single:rgb", "single:glare_only", "single:hsv_tint", "mean:glare_only+hsv_tint",
@@ -330,7 +339,6 @@ def main():
     else:
         skipped.append("fig14 fusion (F1b not run yet)")
 
-    # ---- index
     idx = ["# Figures", "", "Generated by `python scripts/make_figures.py` from `outputs/paper/*.jsonl`. "
            "Re-run after new results arrive. Each figure is saved as PNG and PDF.", "",
            "| Figure | Shows |", "|---|---|"]

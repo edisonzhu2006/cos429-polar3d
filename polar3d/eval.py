@@ -1,26 +1,18 @@
-"""Geometry metrics shared by all methods (SfP, VGGT, NeRF).
-
-Normals are compared directly (they are scale-free). Depth from monocular
-methods is only defined up to scale and shift (and SfP integration up to a
-shift), so depth is least-squares aligned to GT on the mask before scoring.
-"""
 from __future__ import annotations
 
 import numpy as np
 
 
 def normals_from_points(P: np.ndarray) -> np.ndarray:
-    """Camera-frame point map (H, W, 3), OpenCV convention -> unit normals facing the camera."""
     Pu = np.gradient(P, axis=1)
     Pv = np.gradient(P, axis=0)
     n = np.cross(Pv, Pu)
     n = n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-12)
-    flip = np.sum(n * P, axis=-1, keepdims=True) > 0  # must point back along the viewing ray
+    flip = np.sum(n * P, axis=-1, keepdims=True) > 0
     return np.where(flip, -n, n)
 
 
 def unproject_depth(depth: np.ndarray, K: np.ndarray) -> np.ndarray:
-    """Depth (H, W) + intrinsics (3, 3) -> camera-frame points (H, W, 3)."""
     H, W = depth.shape
     v, u = np.mgrid[0:H, 0:W].astype(np.float64)
     x = (u - K[0, 2]) / K[0, 0] * depth
@@ -47,8 +39,8 @@ def normal_metrics(n: np.ndarray, n_gt: np.ndarray, mask: np.ndarray) -> dict:
     }
 
 
+# scale+shift aligned before scoring
 def depth_metrics(z: np.ndarray, z_gt: np.ndarray, mask: np.ndarray) -> dict:
-    """RMSE after scale+shift alignment, as % of GT depth range, plus Pearson r."""
     m = mask & np.isfinite(z) & np.isfinite(z_gt)
     za = align_scale_shift(z, z_gt, m)
     rng = np.ptp(z_gt[m])

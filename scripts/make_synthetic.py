@@ -1,6 +1,10 @@
-"""Write a synthetic polarized sphere capture to disk (pipeline B input format).
+"""Generate a toy analytic polarization dataset: a diffuse sphere seen through a rotating polarizer.
 
-    python scripts/make_synthetic.py --out data/synthetic_sphere --noise 0.01
+Writes one sRGB PNG per polarizer angle (pol_000.png, pol_045.png, ...) plus gt.npz with
+GT normals, depth and mask, in the same layout rgb_sfp.py / vggt_*.py read from --captures.
+
+Usage:
+    python scripts/make_synthetic.py --out data/synthetic_sphere --size 256 --angles 0 45 90 135
 """
 import argparse
 from pathlib import Path
@@ -12,6 +16,7 @@ from polar3d.synthetic import render_polarized, sphere
 
 
 def linear_to_srgb(x):
+    """Standard sRGB transfer curve, so the PNGs look like ordinary camera output (loaders re-linearize)."""
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.clip(x, 0, None), 1 / 2.4) - 0.055)
 
 

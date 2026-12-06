@@ -1,17 +1,17 @@
-"""Q2: correct VGGT normals with measured AoLP, scored against GT.
+"""Q2 (early pipeline): refine VGGT normals with the measured AoLP azimuth.
 
-Reuses VGGT predictions saved by vggt_inputs.py, so VGGT does not run again:
+For each capture that has a saved VGGT prediction (``vggt_<variant>.npz`` from
+``scripts/vggt_inputs.py``), fit Stokes from the polarizer-angle image stack, then replace each
+normal's azimuth by the AoLP-derived azimuth candidate closest to the VGGT azimuth, keeping the
+VGGT zenith (``polar3d.sfp.fuse_azimuth``). Variants:
+  az_spec / az_diff   specular (AoLP + 90 deg) or diffuse (AoLP) model, pi ambiguity resolved by VGGT
+  az_either           either model, i.e. a pi/2 ambiguity
+  az_either_conf      as az_either, correction faded in with DoLP from 2% to 15%
+  oracle_*            same, but disambiguated with the GT normals (upper bound for this fusion)
+Prints and saves the mean normal angular error (deg) per capture and per material.
 
+Usage:
     python scripts/q2_fusion.py --captures data/mitsuba --q1 outputs/mitsuba_q1 --variant rgb_s0
-
-Methods (all keep VGGT's zenith; only the azimuth comes from polarization):
-  vggt            VGGT alone
-  az_spec         AoLP azimuth, specular model (AoLP + 90), VGGT resolves the 180 deg flip
-  az_diff         AoLP azimuth, diffuse model
-  az_either       4 candidates (reflected vs transmitted light), VGGT picks per pixel
-  az_either_conf  az_either weighted by DoLP (no correction where DoLP is low)
-  oracle_*        same model, but GT picks the candidate and supplies zenith: how much
-                  information AoLP carries at all (an upper bound, not a method)
 """
 import argparse
 import json
@@ -26,6 +26,7 @@ from polar3d.sfp import fuse_azimuth
 
 
 def methods(phi, rho, vn, gn):
+    """Normal maps for every fusion variant; ``vn`` = VGGT normals, ``gn`` = GT normals (oracle disambiguation)."""
     return {
         "vggt": vn,
         "az_spec": fuse_azimuth(phi, rho, vn, "specular"),
@@ -53,6 +54,7 @@ def main():
         S = collapse_channels(fit_stokes(imgs, angles))
         phi, rho = aolp(S), dolp(S)
         g = np.load(cap / "gt.npz")
+        # rho >= 0 is False for NaN DoLP, so this drops pixels with no valid Stokes fit
         m = g["mask"] & (rho >= 0)
         vn = np.load(vg)["normals"]
         rows[f"{scene}/{cap_name}"] = {k: normal_metrics(n, g["normals"], m)["normal_mean_deg"]

@@ -1,15 +1,18 @@
-"""E7: multi-view 3D reconstruction. VGGT gets 5 views on a 120-deg arc (az -60..60) at one
-elevation; its fused point cloud is compared with GT after a similarity (Sim3) alignment.
+"""E7 multi-view evaluation: does the polarization input improve full 3D reconstruction?
 
-Pixel correspondences are known (same pixels in pred and GT), so the error is per point,
-not a nearest-neighbor Chamfer distance, which would forgive points sliding along the surface.
+Groups single captures into view sets (an azimuth arc at one elevation), encodes every view with
+the same input encoding (reusing ``paper_eval.encode``), runs VGGT jointly on the set, and scores
+  * 3D point error: predicted world points are Sim3-aligned (Umeyama) to the GT points on the
+    object mask; error is reported as % of the GT bounding-box diagonal (mean, median, % < 2%);
+  * camera rotation error: mean angle between predicted and GT rotations of views 1..N
+    relative to view 0.
+One JSON row per (set, encoding) is appended to ``<out>/multiview.jsonl`` (resumable). For lab sets
+at elevation 35 a 40k-point subsample of aligned prediction, GT and error is saved under
+``<out>/multiview/`` for the point-cloud figures.
 
-Metrics, per set:
-  pt_err_mean / pt_err_median   point error after Sim3, % of GT object bounding-box diagonal
-  pt_acc_2pct                   % of object points within 2% of the diagonal
-  rot_err_deg                   mean relative camera rotation error vs GT (views 1..4 to view 0)
-
-    python scripts/paper_multiview.py --root data/paper --out outputs/paper
+Usage:
+    python scripts/paper_multiview.py --root data/paper --out outputs/paper [--encodings rgb hsv_tint]
+(run from the repo root with ``scripts`` on PYTHONPATH so ``paper_eval`` imports.)
 """
 import argparse
 import json
@@ -23,23 +26,30 @@ from paper_eval import MAIN, VIS, encode
 from polar3d.eval import unproject_depth
 from polar3d.mitsuba_render import SceneConfig, camera_frame
 
+# lab orbit grid: monitor/dark sets use all 5 azimuths at each elevation
 AZ = (-60, -30, 0, 30, 60)
 EL = (10, 20, 35, 50, 65)
 
 
 def gt_world(gt: dict, meta: dict):
+    """GT points of one capture in world coordinates, plus its world-to-camera rotation.
+
+    The camera frame is rebuilt from the scene config stored in meta.json; the rows of ``R`` are the
+    camera right/down/forward axes in world coordinates, so ``Pc @ R + o`` maps camera to world.
+    """
     cfg = SceneConfig(**{k: v for k, v in meta.items() if k in SceneConfig.__dataclass_fields__})
     o, r, d, f = camera_frame(cfg)
     Pc = unproject_depth(gt["depth"], gt["K"])
-    R = np.stack([r, d, f])  # world -> OpenCV camera rows
+    R = np.stack([r, d, f])
     return Pc @ R + o, R
 
 
 def umeyama(src: np.ndarray, dst: np.ndarray):
-    """Similarity transform (s, R, t) minimizing ||s R src + t - dst||^2."""
+    """Least-squares similarity transform (scale s, rotation R, translation t) with dst ~ s * R @ src + t."""
     mu_s, mu_d = src.mean(0), dst.mean(0)
     xs, xd = src - mu_s, dst - mu_d
     U, D, Vt = np.linalg.svd(xd.T @ xs / len(src))
+    # reflection fix: force det(R) = +1
     Sg = np.eye(3)
     if np.linalg.det(U) * np.linalg.det(Vt) < 0:
         Sg[2, 2] = -1
@@ -49,12 +59,17 @@ def umeyama(src: np.ndarray, dst: np.ndarray):
 
 
 def rot_deg(Ra, Rb):
+    """Geodesic angle in degrees between two rotation matrices."""
     return float(np.degrees(np.arccos(np.clip((np.trace(Ra @ Rb.T) - 1) / 2, -1, 1))))
 
 
 def discover_sets(root: Path, kinds=("_monitor", "_dark", "_textured", "_kitchen")):
-    """Multi-view sets: lab scenes use fixed az arcs per elevation; kitchen scenes group views by
-    (environment, clutter seed, elevation) over az -40..40 in 20-deg steps."""
+    """List (set name, [capture dirs]) view sets for E7.
+
+    Lab scenes: one 5-view azimuth arc per elevation (textured scenes only have a 3x3 grid, so 3-view
+    arcs). Kitchen scenes: captures grouped by (glass_<hdri>_s<clutter seed>, elevation); only groups
+    with all 5 azimuths rendered are kept.
+    """
     import re
     sets = []
     for scene in sorted(list(root.glob("main/*")) + list(root.glob("kitchen/*"))):
@@ -68,7 +83,7 @@ def discover_sets(root: Path, kinds=("_monitor", "_dark", "_textured", "_kitchen
                     groups.setdefault((m.group(1), int(m.group(3))), {})[int(m.group(2))] = c
             for (stem, el), by_az in sorted(groups.items()):
                 caps = [by_az[a] for a in sorted(by_az)]
-                if len(caps) == 5 and all((c / "meta.json").exists() for c in caps):  # meta is written last
+                if len(caps) == 5 and all((c / "meta.json").exists() for c in caps):
                     sets.append((f"{scene.name}/{stem}_el{el}", caps))
             continue
         az, els = ((-30, 0, 30), (20, 35, 50)) if scene.name.endswith("_textured") else (AZ, EL)
@@ -91,6 +106,7 @@ def main():
     root, out = Path(args.root), Path(args.out)
     (out / "multiview").mkdir(parents=True, exist_ok=True)
     res = out / "multiview.jsonl"
+    # (set, encoding) pairs already in the results file are skipped
     done = {(r["set"], r["encoding"]) for r in map(json.loads, res.read_text().splitlines())} if res.exists() else set()
 
     sets = discover_sets(root)
@@ -112,14 +128,17 @@ def main():
         for enc in args.encodings:
             if (name, enc) in done:
                 continue
+            # one rng per (set, encoding); reproducible shuffles across resumes
             rng = np.random.default_rng(zlib.crc32(f"{name}|{enc}".encode()))
             imgs = [np.clip(np.nan_to_num(encode(enc, s, g, rng)), 0, 1) for s, g in zip(S, gts)]
             pred = run_vggt_multi(imgs, device=args.device)
             P_pr = pred["points"][M]
+            # masked points from all views, in VGGT's arbitrary world frame, aligned to GT by Sim3
             ok = np.isfinite(P_pr).all(1)
             s, R, t = umeyama(P_pr[ok], P_gt[ok])
             err = np.linalg.norm((s * P_pr[ok] @ R.T + t) - P_gt[ok], axis=1) / diag * 100
             Rp = pred["extrinsics"][:, :3, :3]
+            # relative rotations to view 0, so the arbitrary world frame of each side cancels
             rot = [rot_deg(Rp[i] @ Rp[0].T, Rgt[i] @ Rgt[0].T) for i in range(1, len(caps))]
             meta = metas[0]
             row = {"exp": "E7", "set": name, "shape": meta["shape"],
@@ -131,7 +150,7 @@ def main():
             with res.open("a") as f:
                 f.write(json.dumps(row) + "\n")
             n += 1
-            if meta["elevation_deg"] == 35 and len(caps) == 5 and "kitchen" not in name:  # point clouds for figures
+            if meta["elevation_deg"] == 35 and len(caps) == 5 and "kitchen" not in name:
                 k = np.random.default_rng(0).choice(ok.sum(), size=min(40000, ok.sum()), replace=False)
                 np.savez_compressed(out / "multiview" / f"{name.replace('/', '__')}__{enc}.npz",
                                     pred=(s * P_pr[ok][k] @ R.T + t).astype(np.float32),

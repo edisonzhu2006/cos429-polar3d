@@ -1,10 +1,15 @@
-"""Q1: does feeding VGGT polarization-derived images improve 3D accuracy?
+"""Q1: which image encoding of polarization data gives VGGT the best geometry?
 
-    cd scripts && python vggt_inputs.py --captures ../data/glass_cup_v0 --out ../outputs/q1_glass_cup_v0
+From one polarizer-angle stack, builds every input variant in
+polar3d.inputs.make_input_variants (plain S0, a single polarizer angle, glare-reduced,
+glare-only, AoLP/DoLP false color, intensity+AoLP blends, ...), runs VGGT on each as a
+single image, and scores predicted normals and depth against gt.npz when present.
 
-Runs VGGT-1B once per input variant (polar3d/inputs.py) on the same view and,
-if gt.npz (normals, depth, mask) exists, scores each against it. Run the same
-command on the opaque twin capture for the control.
+Writes per-variant input_*.png, normals_*.png, vggt_*.npz, metrics.json, and a
+q1_inputs.png grid (inputs / predicted normals / error maps).
+
+Usage (scripts/ must be importable for `from rgb_sfp import ...`):
+    PYTHONPATH=.:scripts python scripts/vggt_inputs.py --captures <dir> --out outputs/q1 [--variants rgb_s0 int_aolp_hsv]
 """
 import argparse
 import json
@@ -63,12 +68,13 @@ def main():
 
     if results:
         cols = ["normal_mean_deg", "normal_median_deg", "pct_lt_11.25", "depth_rmse_pct_range", "depth_pearson_r"]
+        # depth columns only exist when gt.npz carries depth
         cols = [c for c in cols if c in next(iter(results.values()))]
         print(f"\n{'input':<16}" + "".join(f"{c:>22}" for c in cols))
         for name, r in results.items():
             print(f"{name:<16}" + "".join(f"{r[c]:>22.2f}" for c in cols))
 
-    # figure: input / predicted normals / error (if GT)
+    # error-map row only when GT is available
     rows = 3 if g is not None else 2
     names = list(variants)
     fig, ax = plt.subplots(rows, len(names), figsize=(3 * len(names), 3 * rows), squeeze=False)

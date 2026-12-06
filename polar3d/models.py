@@ -1,16 +1,11 @@
-"""Other frozen geometry models, behind one interface, for the cross-model experiments.
+"""Uniform wrapper around the off-the-shelf monocular geometry models we benchmark.
 
-run_model(name, image) -> dict with any of:
-  depth      (H, W) depth up to an affine transform (scored with scale + shift, as VGGT)
-  disparity  (H, W) inverse depth up to an affine transform (Depth Anything V2; scored by
-             aligning to GT inverse depth, then inverting: the standard protocol for this model)
-  normals    (H, W, 3) OpenCV camera frame, facing the camera; if absent, derived from depth
-             using the GT intrinsics
-
-Models:
-  vggt     facebook/VGGT-1B (polar3d.vggt_runner)
-  da2      depth-anything/Depth-Anything-V2-Large-hf (transformers)
-  moge2    Ruicheng/moge-2-vitl-normal (MoGe-2: affine point map, depth, normals)
+`run_model(name, image)` runs one of VGGT, Depth Anything V2 (``da2``) or MoGe-2
+(``moge2``) on a single linear-RGB image and returns a dict holding whatever that
+model natively predicts (``disparity``, ``depth`` and/or ``normals``), resized to the
+input resolution. `score_any` turns any of those outputs into depth and normal
+metrics against Mitsuba ground truth, so `scripts/paper_eval.py` can compare
+models that predict different quantities on the same footing.
 """
 from __future__ import annotations
 
@@ -18,15 +13,17 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+# Loaded models keyed by name, so repeated calls in an eval loop load weights once.
 _CACHE: dict = {}
 
 
 def _dev():
+    """Pick the best available torch device: CUDA, then Apple MPS, then CPU."""
     return "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 
 
 def _resize(a: torch.Tensor, H: int, W: int) -> np.ndarray:
-    """(h, w) or (h, w, C) tensor -> numpy at (H, W)."""
+    """Bilinearly resize an (h, w) or (h, w, C) tensor to (H, W[, C]) and return it as numpy."""
     t = a.float()
     if t.ndim == 2:
         return F.interpolate(t[None, None], size=(H, W), mode="bilinear", align_corners=False)[0, 0].cpu().numpy()
@@ -36,6 +33,19 @@ def _resize(a: torch.Tensor, H: int, W: int) -> np.ndarray:
 
 @torch.no_grad()
 def run_model(name: str, image: np.ndarray, device: str | None = None) -> dict:
+    """Run a monocular geometry model on one image.
+
+    Args:
+        name: ``"vggt"``, ``"da2"`` or ``"moge2"``.
+        image: (H, W, 3) float image in [0, 1].
+        device: torch device; auto-selected when None.
+
+    Returns:
+        ``vggt``: whatever `run_vggt` returns (points, depth, conf, ...).
+        ``da2``: ``{"disparity": (H, W)}`` relative inverse depth, unknown scale and shift.
+        ``moge2``: ``{"depth": (H, W), "normals": (H, W, 3)}`` with normals in the
+        OpenCV camera frame, oriented to face the camera (z < 0).
+    """
     dev = device or _dev()
     H, W = image.shape[:2]
     if name == "vggt":
@@ -47,8 +57,10 @@ def run_model(name: str, image: np.ndarray, device: str | None = None) -> dict:
             rid = "depth-anything/Depth-Anything-V2-Large-hf"
             _CACHE["da2"] = (AutoImageProcessor.from_pretrained(rid), AutoModelForDepthEstimation.from_pretrained(rid).to(dev).eval())
         proc, model = _CACHE["da2"]
+        # The HF processor expects 8-bit images; it does its own resize and normalization.
         inp = proc(images=(np.clip(image, 0, 1) * 255).astype(np.uint8), return_tensors="pt").to(dev)
-        disp = model(**inp).predicted_depth[0]  # relative inverse depth
+        # DA2's "predicted_depth" is actually relative disparity (larger = closer).
+        disp = model(**inp).predicted_depth[0]
         return {"disparity": _resize(disp, H, W)}
     if name == "moge2":
         from moge.model.v2 import MoGeModel
@@ -58,20 +70,33 @@ def run_model(name: str, image: np.ndarray, device: str | None = None) -> dict:
         n = out["normal"].float().cpu().numpy()
         z = out["depth"].float().cpu().numpy()
         n = np.nan_to_num(n)
-        # MoGe normals: OpenCV frame; make sure they face the camera (n_z < 0), as GT does
+        # Our GT normals point toward the camera (negative z in the OpenCV frame).
+        # If MoGe's normals mostly point away, flip them all to match that convention.
         if np.nanmedian(n[..., 2][np.isfinite(z)]) > 0:
             n = -n
+        # MoGe marks invalid pixels (e.g. sky) as inf/nan depth; fill them with the median
+        # so downstream least-squares alignment and gradients stay finite.
         z = np.where(np.isfinite(z), z, np.nanmedian(z))
         return {"depth": z, "normals": n}
     raise ValueError(name)
 
 
 def score_any(pred: dict, gt: dict) -> dict:
-    """Same metrics as paper_eval.score, for any model's output."""
+    """Score a `run_model` prediction against ground truth from `render_gt`.
+
+    Disparity predictions are first scale/shift aligned to GT inverse depth inside the
+    mask and then inverted to depth. Models without a normal head get normals from
+    finite differences of the unprojected depth. Returns the `normal_metrics` and
+    `depth_metrics` dicts merged, plus ``depth_absrel`` (percent, after scale/shift
+    alignment to GT depth).
+    """
     from .eval import align_scale_shift, depth_metrics, normal_metrics, normals_from_points, unproject_depth
     m = gt["mask"]
-    if "disparity" in pred:  # align inverse depth to GT inverse depth, then invert
+    if "disparity" in pred:
+        # Affine-invariant disparity can only be compared after fitting scale+shift in
+        # inverse-depth space; outside the mask GT depth is nan, so use 1.0 as a dummy.
         d = align_scale_shift(pred["disparity"], 1.0 / np.where(m, gt["depth"], 1.0), m)
+        # Clip to keep depth bounded where the aligned disparity goes to or below zero.
         z = 1.0 / np.clip(d, 1e-3, None)
     else:
         z = pred["depth"]

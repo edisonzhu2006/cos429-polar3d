@@ -1,5 +1,9 @@
 #!/bin/bash
-# Kitchen evaluation: K1, K4, multi-view (K7 sets inside paper_multiview), fusion F1/F7. GPU 3.
+# Kitchen-scene evaluation on Palisades (GPU 3, workdir /dev/shm/edison_polar3d).
+# Waits for KITCHEN_RENDER_DONE (logs/kitchen_render.log) and R3_DONE (logs/paper_eval3.log, from
+# run_paper_eval3.sh) so it never shares the GPU with those jobs, then runs paper_eval K1/K4,
+# paper_multiview and paper_fusion. Emits KITCHEN_EVAL_DONE (awaited by run_water_and_models.sh
+# and run_catchup.sh, which expect it in logs/kitchen_eval.log).
 W=/dev/shm/edison_polar3d
 cd ~/code/edison/polar3d
 until grep -q KITCHEN_RENDER_DONE logs/kitchen_render.log && grep -q R3_DONE logs/paper_eval3.log; do sleep 60; done

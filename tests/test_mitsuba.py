@@ -1,15 +1,11 @@
-"""Convention checks for the Mitsuba renderer (skipped if mitsuba is not installed).
-
-Uses the scalar CPU variant at tiny resolution so it is deterministic and fast.
-"""
 import numpy as np
 import pytest
 
 mi_mod = pytest.importorskip("mitsuba")
 
-from polar3d import mitsuba_render as M  # noqa: E402
-from polar3d.polarization import aolp, dolp  # noqa: E402
-from polar3d.sfp import diffuse_dolp  # noqa: E402
+from polar3d import mitsuba_render as M
+from polar3d.polarization import aolp, dolp
+from polar3d.sfp import diffuse_dolp
 
 
 @pytest.fixture(scope="module")
@@ -17,7 +13,7 @@ def mi():
     return M.init_mitsuba("scalar_spectral_polarized")
 
 
-def _ang_err_deg(a, b):  # pi-periodic angle difference
+def _ang_err_deg(a, b):
     return np.degrees(np.abs(np.angle(np.exp(2j * (a - b))))) / 2
 
 
@@ -26,13 +22,11 @@ def test_gt_normals_face_camera(mi, shape):
     gt = M.render_gt(mi, M.SceneConfig(shape=shape, size=64, rotation_deg=25))
     m = gt["mask"]
     assert m.mean() > 0.05
-    assert np.mean(gt["normals"][m][:, 2] < 0) > 0.99  # OpenCV frame: facing camera means n_z < 0
+    assert np.mean(gt["normals"][m][:, 2] < 0) > 0.99
     assert np.all(gt["depth"][m] > 0)
 
 
 def test_twin_aolp_matches_azimuth_and_diffuse_dolp(mi):
-    """Opaque twin: AoLP = normal azimuth (OpenCV image frame), DoLP follows diffuse theory.
-    Fails if the S2 sign flip or the camera basis is wrong."""
     cfg = M.SceneConfig(shape="sphere", material="twin", size=96, spp=64)
     S = M.render_stokes(mi, cfg).mean(-1)
     gt = M.render_gt(mi, cfg)

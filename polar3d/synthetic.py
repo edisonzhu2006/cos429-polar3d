@@ -1,4 +1,3 @@
-"""Synthetic polarized captures with known ground truth, for testing both pipelines."""
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +7,6 @@ from .sfp import diffuse_dolp
 
 
 def sphere(H: int = 256, W: int = 256, radius_frac: float = 0.4):
-    """Orthographic unit-albedo sphere. Returns (normals (H,W,3), depth (H,W), mask (H,W))."""
     r = radius_frac * min(H, W)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)
     x = xx - (W - 1) / 2
@@ -24,7 +22,6 @@ def sphere(H: int = 256, W: int = 256, radius_frac: float = 0.4):
 
 def render_polarized(normals, mask, angles_rad, n_ior: float = 1.5, albedo=(0.8, 0.6, 0.4),
                      light=(0.0, 0.0, -1.0), noise_std: float = 0.0, seed: int = 0):
-    """Lambertian shading + diffuse polarization. Returns (K, H, W, 3) linear RGB images."""
     rng = np.random.default_rng(seed)
     L = np.asarray(light, dtype=np.float64)
     L = L / np.linalg.norm(L)

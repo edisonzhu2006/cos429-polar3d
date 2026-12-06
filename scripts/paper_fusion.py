@@ -1,24 +1,21 @@
-"""Late and joint fusion of VGGT runs on different polarization inputs (no GT used for fusion).
+"""Fusion experiments: combine VGGT runs on different polarization inputs of the same capture.
 
-F1, single view (per capture). VGGT is run separately on each source input; depths are
-scale/shift-aligned to a reference run (hsv_tint) on the polarized region G (DoLP gate > 0.5,
-a GT-free proxy for "where the glass is"), then combined:
-  single:<a>          one source, re-scored through the same depth -> normals path (baseline)
-  mean:<a>+<b>        average of aligned depths
-  conf:<a>+<b>        average weighted by VGGT depth confidence (each normalized by its median on G)
-  argmax:<a>+<b>      per pixel, the source with the higher normalized confidence
-  region:<a>+<b>      <a> inside G, <b> outside
-  joint:<a>+<b>@<k>   both images as two frames of ONE VGGT pass; depth of frame k (or conf-merged @conf)
-Normals are recomputed from the fused depth with the reference intrinsics for every row, so all
-F1 rows are comparable with each other (not with E1 rows, which use VGGT-resolution normals).
+F1 (rows tagged ``exp="F1b"`` in ``<out>/results.jsonl``), single view, lab + kitchen glass:
+    VGGT is run on rgb, glare_only, hsv_tint and int_aolp_hsv separately; every depth is
+    scale+shift-aligned to the hsv_tint depth inside the high-DoLP region ``G``, then fused per
+    input pair (``PAIRS``) by plain mean, confidence-weighted mean, per-pixel confidence argmax, and
+    region switch (input a inside G, input b outside). For the first two pairs VGGT is also run
+    jointly on both images as a 2-frame set (``joint:*``). Each fused depth is scored like the
+    single-view runs (normals are derived from the fused depth).
+F7 (``<out>/fusion_multiview_v2.jsonl``), multi-view sets from ``paper_multiview.discover_sets``:
+    * ``pose:<a>|geo:<b>``: cameras from VGGT on input a (keeps the background, so poses work),
+      depth from input b (glare_only, which sees the glass best), unprojected into a's frames;
+    * ``joint2N:*``: VGGT on all 2N images (N glare_only + N hsv_tint) at once, scored on either
+      half or on their confidence-weighted point average.
 
-F7, multi-view (per 5-view set, as E7):
-  single:<a>                  multi-view run on one input (re-scored, = E7)
-  pose:<a>|geo:<b>            cameras from the run on <a>, per-view depths from the run on <b>
-                              (aligned per view to <a>'s depth on G), unprojected with <a>'s cameras
-  joint2N:<a>+<b>@<k>         all 2N images in one pass; points of the <k> frames (or conf-merged)
-
-    python scripts/paper_fusion.py --root data/paper --out outputs/paper
+Usage:
+    python scripts/paper_fusion.py --root data/paper --out outputs/paper [--only F1 F7]
+(needs ``scripts`` on PYTHONPATH for the paper_eval / paper_multiview imports.)
 """
 import argparse
 import json
@@ -34,15 +31,15 @@ from polar3d.eval import normals_from_points, unproject_depth
 from polar3d.polarization import collapse_channels, dolp
 
 SRC = ["rgb", "glare_only", "hsv_tint", "int_aolp_hsv"]
+# all single-view depths are aligned into hsv_tint's depth scale before fusing
 REF = "hsv_tint"
 PAIRS = [("glare_only", "hsv_tint"), ("glare_only", "rgb"), ("int_aolp_hsv", "hsv_tint")]
 F1_GLOBS = ["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/glass_*", "kitchen/*_kitchen/glass_*"]
 
 
+# scale kept positive; least squares can flip depth
 def align(z, z_ref, m):
-    """Scale + shift of z onto z_ref over mask m, with the scale kept POSITIVE. Plain least squares
-    returns a negative scale when the two runs disagree, which turns the depth map upside down
-    (this silently flipped ~2% of rows in the first F1 run). Fallback: match mean and spread."""
+    """Scale+shift ``z`` onto ``z_ref`` over mask ``m``; falls back to std/mean matching if the fitted scale is <= 0."""
     A = np.stack([z[m], np.ones(m.sum())], 1)
     (s, t), *_ = np.linalg.lstsq(A, z_ref[m], rcond=None)
     if not s > 0:
@@ -52,15 +49,20 @@ def align(z, z_ref, m):
 
 
 def depth_to_pred(z, K):
+    """Wrap a depth map as a prediction dict, with normals computed from the unprojected depth."""
     return {"depth": z, "normals": normals_from_points(unproject_depth(z, K))}
 
 
 def region_of(S):
+    """High-DoLP region: pixels whose DoLP gate (1%-5% ramp) is above 0.5, i.e. DoLP > 3%."""
     return _gate(dolp(collapse_channels(S))) > 0.5
 
 
 def fuse_all(runs: dict, G: np.ndarray) -> dict:
-    """runs[name] = {'depth', 'conf'} already aligned to the reference. Returns name -> depth."""
+    """All single-view fusion variants for the input pairs in ``PAIRS``, keyed by ``<rule>:<a>+<b>``.
+
+    VGGT confidences are divided by their median inside G so the two inputs' confidences are comparable.
+    """
     out = {f"single:{a}": runs[a]["depth"] for a in SRC}
     for a, b in PAIRS:
         za, zb = runs[a]["depth"], runs[b]["depth"]
@@ -74,6 +76,7 @@ def fuse_all(runs: dict, G: np.ndarray) -> dict:
 
 
 def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
+    """Single-view fusion (F1b) over all glass captures; resumable via ``done``."""
     res = out / "results.jsonl"
     caps = sorted({c for g in F1_GLOBS for c in root.glob(g) if find(c, "meta.json").exists()})
     print(f"== F1b: {len(caps)} captures", flush=True)
@@ -85,7 +88,8 @@ def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
         S = np.load(find(cap, "stokes.npz"))["S"].astype(np.float64)
         g = dict(np.load(find(cap, "gt.npz"))); g["mask"] = g["mask"].astype(bool)
         G = region_of(S)
-        if G.sum() < 50:  # no polarized region: align on everything
+        # too few polarized pixels to align on: use the whole image
+        if G.sum() < 50:
             G = np.ones_like(G)
         rng = np.random.default_rng(zlib.crc32(info["capture"].encode()))
         imgs = {a: np.clip(np.nan_to_num(encode(a, S, g, rng)), 0, 1) for a in SRC}
@@ -93,7 +97,7 @@ def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
         K = raw[REF]["K"]
         runs = {a: {"depth": align(raw[a]["depth"], raw[REF]["depth"], G), "conf": raw[a]["depth_conf"]} for a in SRC}
         fused = fuse_all(runs, G)
-        for a, b in PAIRS[:2]:  # joint: two frames of the same view in one pass
+        for a, b in PAIRS[:2]:
             j = run_vggt_multi([imgs[a], imgs[b]], device=args.device)
             za = align(j["depth"][0], raw[REF]["depth"], G)
             zb = align(j["depth"][1], raw[REF]["depth"], G)
@@ -111,6 +115,7 @@ def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
 
 
 def mv_score(P_pr, P_gt, M, diag, Rp, Rgt):
+    """Same metrics as paper_multiview: Sim3-aligned point error (% of bbox diagonal) and relative rotation error."""
     P_pr = P_pr[M]
     ok = np.isfinite(P_pr).all(1)
     s, R, t = umeyama(P_pr[ok], P_gt[ok])
@@ -121,17 +126,18 @@ def mv_score(P_pr, P_gt, M, diag, Rp, Rgt):
 
 
 def world_points(depth, E, K):
-    """Unproject per-view depth (V, H, W) with cam-from-world extrinsics E (V, 3, 4)."""
+    """Unproject per-view depth to world points given world-to-camera extrinsics ``E`` ([R|t]) and intrinsics ``K``."""
     P = []
     for z, e, k in zip(depth, E, K):
         Pc = unproject_depth(z, k)
         R, t = e[:, :3], e[:, 3]
-        P.append((Pc - t) @ R)  # x_w = R^T (x_c - t)
+        P.append((Pc - t) @ R)
     return np.stack(P)
 
 
 def run_f7(args, root, out, run_vggt_multi):
-    res = out / "fusion_multiview_v2.jsonl"  # v1 had the negative-scale alignment bug
+    """Multi-view fusion (F7) over monitor, textured and kitchen view sets; resumable per set."""
+    res = out / "fusion_multiview_v2.jsonl"
     done = {(r["set"], r["encoding"]) for r in map(json.loads, res.read_text().splitlines())} if res.exists() else set()
     sets = discover_sets(root, ("_monitor", "_textured", "_kitchen"))
     print(f"== F7: {len(sets)} sets", flush=True)
@@ -158,6 +164,7 @@ def run_f7(args, root, out, run_vggt_multi):
             rows[f"single:{a}"] = mv_score(runs[a]["points"], P_gt, M, diag, runs[a]["extrinsics"][:, :3, :3], Rgt)
         for pa, geo in (("hsv_tint", "glare_only"), ("rgb", "glare_only")):
             ra, rb = runs[pa], runs[geo]
+            # geometry input's depth, aligned per view to the pose input's depth on the high-DoLP region
             z = np.stack([align(rb["depth"][i], ra["depth"][i], G[i] if G[i].sum() > 50 else np.ones_like(G[i]))
                           for i in range(len(caps))])
             P = world_points(z, ra["extrinsics"], ra["intrinsics"])
@@ -169,6 +176,7 @@ def run_f7(args, root, out, run_vggt_multi):
         Rj = j["extrinsics"][:, :3, :3]
         rows["joint2N:glare_only+hsv_tint@glare_only"] = mv_score(Pa, P_gt, M, diag, Rj[:V], Rgt)
         rows["joint2N:glare_only+hsv_tint@hsv_tint"] = mv_score(Pb, P_gt, M, diag, Rj[V:], Rgt)
+        # the averaged points are scored with the hsv_tint half's cameras
         rows["joint2N:glare_only+hsv_tint@conf"] = mv_score((ca * Pa + cb * Pb) / np.maximum(ca + cb, 1e-9),
                                                             P_gt, M, diag, Rj[V:], Rgt)
         meta = metas[0]

@@ -1,17 +1,22 @@
-"""Render synthetic polarized captures of glass objects + opaque twins with Mitsuba 3.
+"""Render the synthetic polarization dataset with Mitsuba 3.
 
-Each view is written in the pipeline-B capture format, so scripts/rgb_sfp.py,
-vggt_inputs.py, and vggt_compare.py run on it unchanged:
+For every combination of shape, material, background, turntable angle, camera
+azimuth/elevation and (optionally) light polarizer angle, renders Stokes images
+plus first-surface ground truth and writes one capture directory:
 
-    <out>/<shape>_<background>/<material>_v<turntable deg>/
-        pol_000.png pol_045.png pol_090.png pol_135.png   sRGB, auto-exposed per capture
-        mask.png                                          GT object mask
-        gt.npz      normals (OpenCV frame), depth (z), mask, K
-        stokes.npz  linear float S (3, H, W, 3), skips 8-bit quantization
-        meta.json
+    pol_XXX.png   sRGB image behind a linear polarizer at XXX degrees (one per --angles)
+    mask.png      object mask
+    gt.npz        normals (camera frame), depth, mask, K  (see mitsuba_render.render_gt)
+    stokes.npz    S, float32 (3, H, W, 3): linear [S0, S1, S2] x RGB before exposure
+    meta.json     the SceneConfig plus angles, exposure and noise
 
-    uv pip install -e ".[sim]"
-    python scripts/render_mitsuba.py --shapes sphere cup bottle --backgrounds dark textured --views 0 90 180
+Lab layout:     <out>/<shape>_<background|monitor>/<material>_vNNN[_az+A_elE][/L<pol>]
+Kitchen layout: <out>/<shape>_kitchen/<material|liquid>_<hdri>_s<seed>_az+A_elE
+
+Examples:
+    python scripts/render_mitsuba.py --shapes sphere cup --materials glass twin
+    python scripts/render_mitsuba.py --scene kitchen --kitchen-dir data/kitchen \
+        --shapes cup wineglass --cam-az -20 0 20 --cam-el 20 35 --size 384 --spp 768
 """
 import argparse
 import json
@@ -26,13 +31,22 @@ from polar3d.mitsuba_render import SHAPES, SceneConfig, init_mitsuba, polarizer_
 
 
 def linear_to_srgb(x):
+    """Standard sRGB transfer curve (linear -> display-encoded)."""
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.clip(x, 0, None), 1 / 2.4) - 0.055)
 
 
 def write_capture(out: Path, S, gt, angles_deg, cfg, noise, seed):
+    """Write one capture directory from Stokes S (3, H, W, 3) and the GT dict.
+
+    All polarizer images share one exposure so their relative intensities (and thus
+    the Stokes fit downstream) are preserved. Noise is added after exposure, before
+    clipping and sRGB encoding, like sensor read noise.
+    """
     out.mkdir(parents=True, exist_ok=True)
     imgs = polarizer_images(S, np.radians(angles_deg))
-    exposure = 0.9 / max(float(np.percentile(imgs.max(0), 99.5)), 1e-6)  # like locking exposure per view
+    # Scale so the 99.5th percentile of the brightest polarizer image lands at 0.9,
+    # leaving a few specular highlights to clip.
+    exposure = 0.9 / max(float(np.percentile(imgs.max(0), 99.5)), 1e-6)
     rng = np.random.default_rng(seed)
     for a, im in zip(angles_deg, imgs):
         im = im * exposure
@@ -78,6 +92,7 @@ def main():
     print(f"mitsuba {mi.__version__}, variant {mi.variant()}")
     if args.scene == "kitchen":
         return render_kitchen(args, mi)
+    # A custom --mesh is named after its file and rendered instead of --shapes.
     shapes = [Path(args.mesh).stem] if args.mesh else args.shapes
     lights = [None if a == "none" else float(a) for a in (args.light_angles or ["none"])]
     for shape in shapes:
@@ -93,9 +108,11 @@ def main():
                                                   camera_azimuth_deg=az, elevation_deg=el,
                                                   light=args.light, light_pol_deg=L)
                                 t0 = time.time()
+                                # Render and noise seed is the material index.
                                 S = render_stokes(mi, cfg, seed=i)
                                 gt = render_gt(mi, cfg)
                                 name = f"{mat}_v{int(round(view)):03d}"
+                                # The default camera keeps the short legacy name.
                                 if (az, el) != (0, 30):
                                     name += f"_az{int(az):+d}_el{int(el)}"
                                 out = Path(args.out) / scene_dir / name
@@ -103,27 +120,35 @@ def main():
                                     out = out / ("Lnone" if L is None else f"L{int(round(L)):03d}")
                                 write_capture(out, S, gt, args.angles, cfg, args.noise, seed=i)
                                 print(f"{out}  ({time.time() - t0:.1f}s)", flush=True)
+            # The monitor setup has no ground/backdrop texture, so --backgrounds is
+            # irrelevant; render it once.
             if args.light == "monitor":
-                break  # background setting does not apply to the monitor setup
+                break
 
 
 def render_kitchen(args, mi):
-    """<out>/<shape>_kitchen/<mat>_<hdri>_s<seed>_az<az>_el<el>/ ; one counter texture and HDRI
-    rotation per (hdri, seed), so all views of a layout share the same scene (multi-view sets)."""
+    """Render kitchen captures for every shape x HDRI x clutter seed x camera x material.
+
+    Resumable: captures whose meta.json already exists are skipped, which is what the
+    retry loops in scripts/run_*.sh rely on after a renderer crash.
+    """
     kd = Path(args.kitchen_dir)
     hdris = args.hdris or sorted(p.name.replace("_2k.hdr", "") for p in (kd / "hdri").glob("*_2k.hdr"))
     texs = sorted((kd / "tex").glob("*.jpg"))
     for shape in args.shapes:
         for hi, h in enumerate(hdris):
             for seed in args.clutter_seeds:
+                # Per (HDRI, seed) pair: a deterministic counter texture, HDRI rotation and
+                # clutter layout, shared by all cameras and materials so they are comparable.
                 rng = np.random.default_rng(1000 * hi + seed)
                 tex, rot = texs[(hi + seed) % len(texs)], float(rng.uniform(0, 360))
                 for az in args.cam_az:
                     for el in args.cam_el:
                         for i, mat in enumerate(args.materials):
-                            tag = args.liquid if args.fill > 0 else mat  # glass_* = empty, water_* / wine_* = filled
+                            # With liquid, the directory is named by liquid (water/wine) not material.
+                            tag = args.liquid if args.fill > 0 else mat
                             out = Path(args.out) / f"{shape}_kitchen" / f"{tag}_{h}_s{seed}_az{int(az):+d}_el{int(el)}"
-                            if (out / "meta.json").exists():  # resume after a crash: meta.json is written last
+                            if (out / "meta.json").exists():
                                 continue
                             cfg = SceneConfig(shape=shape, material=mat, ior=args.ior, background="kitchen",
                                               size=args.size, spp=args.spp, camera_azimuth_deg=az, elevation_deg=el,

@@ -1,21 +1,20 @@
-"""Q1 with a polarized monitor: turn the light-angle captures into RGB images for VGGT, score its 3D.
+"""Q1 under active lighting: VGGT input variants built from the monitor (lighting B) captures.
 
-Input: captures from
-    python scripts/render_mitsuba.py --light monitor --light-angles none 0 45 90 135 ...
-i.e. <capture>/L{none,000,045,090,135}/{stokes.npz, gt.npz}.
+Extends vggt_inputs.py with encodings that need several polarized-light renders
+(Lnone + L000/L045/L090/L135 per capture, see light_angles.py):
 
-Image variants (all computable from 5 shots with camera and object fixed):
-  rgb            plain photo under the unpolarized monitor (baseline)
-  glare_only     polarized part only, unpolarized monitor (best softbox Q1 input)
-  crossed        analyzer perpendicular to the monitor's polarization, averaged over the 4 light
-                 angles. Light that passes straight through (incl. the monitor itself) goes dark;
-                 surfaces that change the polarization (refraction, reflection) light up.
-  parallel       analyzer parallel to the monitor's polarization (complement of crossed)
-  diattenuation  brightness = |D| from the per-pixel Mueller fit, hue = D axis
+    rgb, glare_only, int_aolp_*   passive encodings of the unpolarized (Lnone) capture
+    crossed / parallel            synthetic cross- and co-polarized images: the
+                                  analyzer-orthogonal / -parallel component averaged
+                                  over the four light angles
+    diattenuation                 Mueller diattenuation axis psi as hue, |D| as saturation
 
-Scored against GT: depth Pearson r and RMSE (after scale/shift), normal error.
+Each variant is run through VGGT and scored against Lnone/gt.npz (depth Pearson r,
+depth RMSE, normal error). Writes per-capture figure and input PNGs, metrics.json, and
+summary tables grouped by material and camera perspective.
 
-    cd scripts && python vggt_light_inputs.py --root ../data/mitsuba --out ../outputs/q1_monitor
+Usage (run from scripts/; defaults are relative to it):
+    cd scripts && PYTHONPATH=..:. python vggt_light_inputs.py --root ../data/mitsuba --out ../outputs/q1_monitor
 """
 import argparse
 import json
@@ -40,17 +39,21 @@ VARIANTS = ["rgb", "glare_only", "int_aolp_hsv", "int_aolp_hsv_dolp", "int_aolp_
 
 
 def make_variants(cap: Path, mask: np.ndarray) -> dict:
-    S = {L: np.load(cap / L / "stokes.npz")["S"].astype(np.float64) for L in ["Lnone"] + LIGHTS}  # (3,H,W,3)
+    """Build every VARIANTS image (H, W, 3, in [0, 1]) for one monitor capture."""
+    S = {L: np.load(cap / L / "stokes.npz")["S"].astype(np.float64) for L in ["Lnone"] + LIGHTS}
     theta = calibrate_light_angles(cap, mask)
     s_none = S["Lnone"]
-    crossed = np.mean([0.5 * (S[L][0] - S[L][1] * np.cos(2 * t) - S[L][2] * np.sin(2 * t))
+    # intensity through an ideal analyzer at theta+90 (crossed) or theta (parallel):
+    # 0.5 * (S0 -/+ S1 cos 2t -/+ S2 sin 2t), averaged over the four light settings
+    crossed =np.mean([0.5 * (S[L][0] - S[L][1] * np.cos(2 * t) - S[L][2] * np.sin(2 * t))
                        for L, t in zip(LIGHTS, theta)], axis=0)
     parallel = np.mean([0.5 * (S[L][0] + S[L][1] * np.cos(2 * t) + S[L][2] * np.sin(2 * t))
                         for L, t in zip(LIGHTS, theta)], axis=0)
     M = fit_mueller(cap, theta)
     m00 = np.maximum(M[..., 0, 0], 1e-9)
     D = np.clip(np.hypot(M[..., 0, 1], M[..., 0, 2]) / m00, 0, 1)
-    D = np.where(m00 > 0.01 * np.percentile(m00, 99), D, 0)  # unlit pixels: no measurement
+    # zero out |D| where almost no monitor light arrives, since the fit is noise there
+    D = np.where(m00 > 0.01 * np.percentile(m00, 99), D, 0)
     psi = np.mod(0.5 * np.arctan2(M[..., 0, 2], M[..., 0, 1]), np.pi)
     return {
         "rgb": _to_srgb(s_none[0]),
@@ -80,6 +83,7 @@ def main():
         for mat in args.materials:
             for p in args.perspectives:
                 cap = scene / f"{mat}_v000{p}"
+                # skip captures that lack the full multi-light set
                 if not (cap / "L135" / "stokes.npz").exists():
                     continue
                 g = np.load(cap / "Lnone" / "gt.npz")
@@ -115,6 +119,7 @@ def main():
                         ("normal_mean_deg", "normal error, deg (lower = better)")]:
         print(f"\n== {lab}")
         print(f"{'':26}" + "".join(f"{v[:13]:>14}" for v in VARIANTS))
+        # rows per "<material> <perspective>" plus a "<material> ALL" aggregate
         groups = defaultdict(list)
         for k, r in rows.items():
             mat = k.split("/")[1].split("_")[0]

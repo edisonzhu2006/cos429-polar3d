@@ -1,14 +1,16 @@
-"""Compare pipeline B (polarization) against VGGT and ground truth on the same view.
+"""Compare classical SfP, VGGT, and SfP disambiguated by VGGT on one polarization capture.
 
-    python scripts/vggt_compare.py --captures data/synthetic_sphere --out outputs/sphere_vggt
+Methods:
+    sfp_convex   run_sfp with the convexity prior for the AoLP pi ambiguity
+    vggt         VGGT-1B normals/depth from the sRGB-encoded S0 (unpolarized) image
+    sfp_vggt     run_sfp using VGGT normals as the reference to pick azimuth vs azimuth+pi
 
-Methods scored against gt.npz (normals, depth, mask):
-  sfp_convex   polarization only, pi ambiguity resolved with a convexity prior
-  vggt         VGGT-1B on the unpolarized image (S0), normals from its depth map
-  sfp_vggt     polarization normals, pi ambiguity resolved by VGGT normals
-               (VGGT supplies coarse shape, polarization supplies the fine normals)
+Scores normals (and depth if available) against gt.npz; without GT, scores the SfP
+methods against VGGT instead. Writes comparison.png, metrics.json, normals_*.png and
+the raw VGGT outputs (vggt.npz, vggt_normals.npy, reusable as rgb_sfp.py --ref-normals).
 
-Without gt.npz the script still runs and reports SfP-vs-VGGT agreement.
+Usage (scripts/ must be importable for `from rgb_sfp import ...`):
+    PYTHONPATH=.:scripts python scripts/vggt_compare.py --captures data/synthetic_sphere
 """
 import argparse
 import json
@@ -44,11 +46,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     imgs, angles = load_angle_stack(cap, linearize=not args.no_linearize, max_side=args.max_side)
-    S_rgb = fit_stokes(imgs, angles)  # (3, H, W, 3)
+    S_rgb = fit_stokes(imgs, angles)
     S = collapse_channels(S_rgb)
     mask = load_mask(cap, S[0], args.max_side)
 
-    # VGGT sees the unpolarized photo: S0 is the total intensity (2x a single polarizer shot), re-gamma'd
+    # exposure-normalize S0 to its 99.5th percentile and sRGB-encode it: VGGT expects photo-like input
     s0_rgb = S_rgb[0] / max(np.percentile(S_rgb[0], 99.5), 1e-6)
     s0_srgb = linear_to_srgb(s0_rgb)
     print("running VGGT-1B (first run downloads ~5 GB of weights)...")
@@ -71,10 +73,11 @@ def main():
             if "depth" in g.files:
                 res.update(depth_metrics(r["depth"], g["depth"], m))
         else:
+            # no GT: VGGT becomes the reference, so it gets no score of its own
             res = normal_metrics(r["normals"], methods["vggt"]["normals"], m) if name != "vggt" else {}
         results[name] = res
         save_image(out / f"normals_{name}.png", np.where(mask[..., None], normals_to_rgb(r["normals"]), 0))
-    np.save(out / "vggt_normals.npy", v["normals"])  # reusable as rgb_sfp.py --ref-normals
+    np.save(out / "vggt_normals.npy", v["normals"])
     np.savez_compressed(out / "vggt.npz", **v)
     (out / "metrics.json").write_text(json.dumps(results, indent=2))
 
@@ -85,7 +88,7 @@ def main():
     for name, r in results.items():
         print(f"{name:<12}" + "".join(f"{r[c]:>22.2f}" if c in r else f"{'-':>22}" for c in cols))
 
-    # figure: top row normals, bottom row angular error vs reference
+    # figure: column 0 = input and reference normals; then per method, predicted normals over error map
     ref_n = g["normals"] if g is not None else v["normals"]
     names = list(methods)
     fig, ax = plt.subplots(2, len(names) + 1, figsize=(3.2 * (len(names) + 1), 6.4))
