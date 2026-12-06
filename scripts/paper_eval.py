@@ -131,6 +131,15 @@ EXPERIMENTS["E11"] = (["main/*_monitor/tinted_*", "main/*_monitor/frosted_*"], M
 EXPERIMENTS["K1"] = (["kitchen/*_kitchen/glass_*"], MAIN + VIS + ["hsv_oracle_dgate", "gt_mask_tint", "gt_normals_rgb"], [0.0])
 EXPERIMENTS["K4"] = ([f"kitchen/*_kitchen/glass_*_az{a}_el35" for a in ("-20", "+0", "+20")],
                      ["rgb", "glare_only", "int_aolp_hsv", "hsv_tint", "hsv_oracle"], [0.005, 0.01, 0.02])
+# cross-model (M*): same inputs through other frozen models (run with --model da2 / moge2 / vggt)
+ORIG9 = ("sphere", "cube", "cup", "cylinder", "bottle", "bowl", "vase", "flask", "wineglass")
+XM = ["rgb", "glare_only", "int_aolp_hsv", "int_aolp_cos_sin", "aolp_only", "hsv_tint"]
+EXPERIMENTS["M1"] = ([f"main/{s}_{b}/glass_*" for s in ORIG9 for b in ("monitor", "dark")], XM, [0.0])
+EXPERIMENTS["M2"] = (["kitchen/*_kitchen/glass_*"], XM, [0.0])
+EXPERIMENTS["M3"] = ([f"main/{s}_monitor/black_*" for s in ORIG9], ["rgb", "glare_only"], [0.0])
+# liquids (W*): same kitchen layouts and views as K1 (seed 0), vessels filled with water or wine
+EXPERIMENTS["W1"] = (["kitchen/*_kitchen/water_*", "kitchen/*_kitchen/wine_*"], MAIN + VIS + ["gt_mask_tint"], [0.0])
+EXPERIMENTS["MW"] = (["kitchen/*_kitchen/water_*", "kitchen/*_kitchen/wine_*"], XM, [0.0])
 EXPERIMENTS["E9"] = (EXPERIMENTS["E4"][0], [f"{e}+blur{px}" for e in ("glare_only", "int_aolp_hsv", "hsv_tint")
                                           for px in (1.5, 3)], [0.005, 0.01, 0.02])
 FIG_VIEWS = ("_az+0_el35", "_az-30_el20")  # save images + predictions for these views
@@ -163,12 +172,13 @@ def main():
     ap.add_argument("--root", default="data/paper")
     ap.add_argument("--out", default="outputs/paper")
     ap.add_argument("--device", default=None)
+    ap.add_argument("--model", default="vggt", choices=["vggt", "da2", "moge2"])
     args = ap.parse_args()
-    from polar3d.vggt_runner import run_vggt
+    from polar3d.models import run_model, score_any
 
     root, out = Path(args.root), Path(args.out)
     (out / "figs").mkdir(parents=True, exist_ok=True)
-    res = out / "results.jsonl"
+    res = out / ("results.jsonl" if args.model == "vggt" else f"results_{args.model}.jsonl")
     done = set()
     if res.exists():
         for line in res.read_text().splitlines():
@@ -194,11 +204,12 @@ def main():
                     rng = np.random.default_rng(zlib.crc32(f"{info['capture']}|{enc}|{sigma}".encode()))
                     S = add_sensor_noise(S0, sigma, rng) if sigma > 0 else S0
                     img = np.clip(np.nan_to_num(encode(enc, S, g, rng)), 0, 1)
-                    pred = run_vggt(img, device=args.device)
-                    row = {"exp": exp, **info, "encoding": enc, "noise": sigma, **score(pred, g)}
+                    pred = run_model(args.model, img, device=args.device)
+                    sc = score(pred, g) if args.model == "vggt" else score_any(pred, g)
+                    row = {"exp": exp, **info, "encoding": enc, "noise": sigma, "model": args.model, **sc}
                     f.write(json.dumps(row) + "\n"); f.flush()
                     done.add((exp, info["capture"], enc, sigma)); n_new += 1
-                    if fig:
+                    if fig and args.model == "vggt":
                         stem = f"{info['capture'].replace('/', '__')}__{enc}"
                         save_image(out / "figs" / f"{stem}.png", img)
                         np.savez_compressed(out / "figs" / f"{stem}.npz", depth=pred["depth"].astype(np.float16),
