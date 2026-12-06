@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """E7 multi-view evaluation: does the polarization input improve full 3D reconstruction?
 
 Groups single captures into view sets (an azimuth arc at one elevation), encodes every view with

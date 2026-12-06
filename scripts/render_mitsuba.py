@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Render the synthetic polarization dataset with Mitsuba 3.
 
 For every combination of shape, material, background, turntable angle, camera

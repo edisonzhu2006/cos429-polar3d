@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Re-renders the round-2 captures (new shapes, bunny mesh, tinted/frosted materials) directly
 # into /dev/shm/edison_polar3d/data/paper on Palisades (GPU 3), then reruns the evals over them:
 # paper_eval E1/E3/E8/E6/E11, paper_multiview, paper_fusion.

@@ -1,3 +1,4 @@
+# GenAI: co-written with GenAI; we designed the experiment and iterated on the code with it.
 """Q1 under active lighting: VGGT input variants built from the monitor (lighting B) captures.
 
 Extends vggt_inputs.py with encodings that need several polarized-light renders

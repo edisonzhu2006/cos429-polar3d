@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Round-3 evaluation on Palisades (GPU 3, workdir /dev/shm/edison_polar3d), run alongside
 # run_paper_renders2.sh: re-evaluates every 60 s on whatever captures exist so far, until
 # PAPER_RENDER2_DONE appears in logs/paper_render2.log; then does the final multi-view and F7

@@ -1,3 +1,4 @@
+# Written by hand; checked with GenAI.
 from __future__ import annotations
 
 import numpy as np

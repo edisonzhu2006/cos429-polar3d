@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Kitchen-scene evaluation on Palisades (GPU 3, workdir /dev/shm/edison_polar3d).
 # Waits for KITCHEN_RENDER_DONE (logs/kitchen_render.log) and R3_DONE (logs/paper_eval3.log, from
 # run_paper_eval3.sh) so it never shares the GPU with those jobs, then runs paper_eval K1/K4,

@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Single-view evaluation driver for the paper experiments (E1-E11, K*, M*, W1, MW).
 
 For every capture matched by an experiment's globs, this builds each input encoding

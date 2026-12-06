@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Q2 (early pipeline): refine VGGT normals with the measured AoLP azimuth.
 
 For each capture that has a saved VGGT prediction (``vggt_<variant>.npz`` from

@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Liquid renders + cross-model (Depth Anything V2, MoGe-2, VGGT) evals on Palisades
 # (GPU 3, workdir /dev/shm/edison_polar3d). $W/pydeps_m holds the extra model dependencies.
 #   background: water then wine kitchen renders -> logs/water_render.log, ending with WATER_RENDER_DONE

@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Catch-up chain on Palisades (GPU 3, workdir /dev/shm/edison_polar3d): finishes the kitchen
 # and liquid renders, waits for the parallel eval jobs, then reruns the kitchen/liquid evals.
 #   1. kitchen renders (2 clutter seeds), then water + wine renders

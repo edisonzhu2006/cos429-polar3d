@@ -1,3 +1,4 @@
+# GenAI: co-written with GenAI; we designed the experiment and iterated on the code with it.
 """Q1: which image encoding of polarization data gives VGGT the best geometry?
 
 From one polarizer-angle stack, builds every input variant in

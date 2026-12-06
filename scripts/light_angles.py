@@ -1,3 +1,4 @@
+# GenAI: co-written with GenAI; we designed the experiment and iterated on the code with it.
 """Active-polarization analysis for the "monitor" (lighting B) Mitsuba captures.
 
 Each monitor capture directory holds one Stokes render per monitor-polarizer setting:

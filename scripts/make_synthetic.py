@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Generate a toy analytic polarization dataset: a diffuse sphere seen through a rotating polarizer.
 
 Writes one sRGB PNG per polarizer angle (pol_000.png, pol_045.png, ...) plus gt.npz with

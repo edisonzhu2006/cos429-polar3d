@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Compare classical SfP, VGGT, and SfP disambiguated by VGGT on one polarization capture.
 
 Methods:

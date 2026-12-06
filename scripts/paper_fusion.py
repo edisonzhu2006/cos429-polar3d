@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Fusion experiments: combine VGGT runs on different polarization inputs of the same capture.
 
 F1 (rows tagged ``exp="F1b"`` in ``<out>/results.jsonl``), single view, lab + kitchen glass:

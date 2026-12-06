@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Turn the evaluation JSONL files into the paper's markdown tables and summary plots.
 
 Reads ``<out>/results.jsonl`` (paper_eval.py and the F1b rows of paper_fusion.py),

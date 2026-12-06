@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Build the paper figures (PNG + PDF) from the evaluation results.
 
 Reads ``<results>/results.jsonl`` (VGGT), ``results_da2.jsonl`` / ``results_moge2.jsonl``

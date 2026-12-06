@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Runs the glass_tracks.py stages on Palisades (GPU 3, workdir /dev/shm/edison_polar3d):
 # VGGT point tracking for the rgb / int_aolp_hsv / hsv_tint encodings, the refraction trace
 # (glass only), then analysis + figures into $W/glass_tracks. HF_HUB_OFFLINE=1 uses the cached weights in $W/hf.

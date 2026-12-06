@@ -1,3 +1,4 @@
+# GenAI: co-written with GenAI; we designed the experiment and iterated on the code with it.
 """VGGT point tracking on transparent glass vs. matched opaque twins.
 
 Asks whether VGGT's tracking head follows the glass *surface* across views, or

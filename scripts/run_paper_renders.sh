@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Round-1 paper renders on Palisades (GPU 3) of the original nine shapes, written under
 # the repo's data/paper (not /dev/shm):
 #   main  glass under monitor + dark softbox (5x5 views); black/twin under monitor (3x3 views);

@@ -1,3 +1,4 @@
+# GenAI: written by GenAI under our direction.
 """Classical shape-from-polarization on a stack of polarizer-angle photos.
 
 Loads pol_<deg>.png images from --captures, fits per-pixel Stokes (S0, S1, S2), and runs

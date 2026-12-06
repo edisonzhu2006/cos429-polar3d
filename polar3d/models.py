@@ -1,3 +1,4 @@
+# GenAI: implemented with GenAI assistance; we specified the design and reviewed the code.
 """Uniform wrapper around the off-the-shelf monocular geometry models we benchmark.
 
 `run_model(name, image)` runs one of VGGT, Depth Anything V2 (``da2``) or MoGe-2

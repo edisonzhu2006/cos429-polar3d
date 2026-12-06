@@ -1,3 +1,4 @@
+# GenAI: implemented with GenAI assistance; we specified the design and reviewed the code.
 """Polarized Mitsuba 3 renderer for the synthetic transparent-object dataset.
 
 Builds a scene (one hero object plus either a "lab" stage or a cluttered "kitchen"

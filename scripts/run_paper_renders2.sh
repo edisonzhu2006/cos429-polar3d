@@ -1,4 +1,5 @@
 #!/bin/bash
+# GenAI: written by GenAI under our direction.
 # Round-2 paper renders on Palisades (GPU 3) into /dev/shm/edison_polar3d/data/paper/main:
 # eight new procedural shapes and the bunny mesh, in glass under monitor/dark softbox (5x5 views)
 # and textured background (3x3), plus tinted/frosted variants of all shapes under monitor.
