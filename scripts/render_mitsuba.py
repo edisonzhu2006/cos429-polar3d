@@ -123,6 +123,8 @@ def render_kitchen(args, mi):
                         for i, mat in enumerate(args.materials):
                             tag = args.liquid if args.fill > 0 else mat  # glass_* = empty, water_* / wine_* = filled
                             out = Path(args.out) / f"{shape}_kitchen" / f"{tag}_{h}_s{seed}_az{int(az):+d}_el{int(el)}"
+                            if (out / "meta.json").exists():  # resume after a crash: meta.json is written last
+                                continue
                             cfg = SceneConfig(shape=shape, material=mat, ior=args.ior, background="kitchen",
                                               size=args.size, spp=args.spp, camera_azimuth_deg=az, elevation_deg=el,
                                               scene="kitchen", hdri=str(kd / "hdri" / f"{h}_2k.hdr"), hdri_rot_deg=rot,
