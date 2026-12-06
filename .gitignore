@@ -11,3 +11,5 @@ outputs/
 *.pt
 *.npz
 wandb/
+
+logs/
