@@ -14,7 +14,6 @@ Opaque twins of each object serve as the control.
 | Q2 fusion | [polar3d/sfp.py](polar3d/sfp.py), [scripts/vggt_compare.py](scripts/vggt_compare.py) |
 | VGGT wrapper, metrics | [polar3d/vggt_runner.py](polar3d/vggt_runner.py), [polar3d/eval.py](polar3d/eval.py) |
 | Synthetic glass + twin captures (Mitsuba 3) | [polar3d/mitsuba_render.py](polar3d/mitsuba_render.py), [scripts/render_mitsuba.py](scripts/render_mitsuba.py) |
-| Polarized NeRF (not in current scope, kept for reference) | [polar3d/nerf/](polar3d/nerf/), [scripts/train_nerf.py](scripts/train_nerf.py) |
 
 ## Setup
 
@@ -45,10 +44,6 @@ cd scripts && python vggt_inputs.py --captures ../data/mitsuba/cup_textured/glas
 
 # Pipeline B on a real capture: 4 photos, polarizer at 0/45/90/135 deg, tripod
 python scripts/rgb_sfp.py --captures data/mug_front --ior 1.5
-
-# Pipeline A on a multi-view capture (format: docs/data_format.md)
-python scripts/train_nerf.py --scene data/mug --lambda-pol 0.1   # polarized
-python scripts/train_nerf.py --scene data/mug --lambda-pol 0 --out outputs/nerf_rgb_only  # baseline
 ```
 
 ## Layout
@@ -63,9 +58,8 @@ polar3d/
   inputs.py         Q1 input variants (glare-reduced, glare-only, false-color, ...)
   eval.py           normal/depth metrics (scale-shift aligned), normals from point maps
   vggt_runner.py    VGGT-1B single-image depth/normals, resampled to the input grid
-  nerf/             minimal NeRF + density normals + AoLP loss + dataset loader
-scripts/            make_synthetic.py, rgb_sfp.py, vggt_inputs.py, vggt_compare.py, train_nerf.py
-tests/              physics round-trips, sphere end-to-end, NeRF gradient check
+scripts/            make_synthetic.py, rgb_sfp.py, vggt_inputs.py, vggt_compare.py
+tests/              physics round-trips, sphere end-to-end, Mitsuba renderer
 data/               captures (gitignored)
 ```
 
@@ -73,15 +67,12 @@ data/               captures (gitignored)
 
 - Image frame is OpenCV (x right, y down). AoLP and polarizer angles are measured
   from image +x toward +y, in [0, pi).
-- NeRF poses use the NeRF/OpenGL convention (x right, y up, z back); conversion
-  to the image frame happens in `world_normals_to_image_azimuth`.
 - Phone/DSLR JPEGs are gamma encoded; images are linearized before fitting Stokes.
   Shoot RAW if you can, and lock exposure, white balance, and ISO across angles.
 
 ## References
 
 - Atkinson and Hancock, *Recovery of surface orientation from diffuse polarization*, TIP 2006
-- Mildenhall et al., *NeRF*, ECCV 2020
 - Dave et al., *PANDORA: Polarization-Aided Neural Decomposition of Radiance*, ECCV 2022
 - Ba et al., *Deep Shape from Polarization*, ECCV 2020
 - Kadambi et al., *Polarized 3D*, ICCV 2015
