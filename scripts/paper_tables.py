@@ -247,15 +247,15 @@ def main():
             ys += [np.mean([r["depth_pearson_r"] for r in E["K4"] if r["encoding"] == e and r["noise"] == x]) for x in sig]
             md.append(f"| {e} | " + " | ".join(f"{y:.3f}" for y in ys) + " |")
 
-    if E["F1"]:
+    if E["F1b"]:
         md.append("\n## F1: single-view fusion (all rows re-scored through the same depth -> normals path)")
-        fb = {(r["capture"], 0.0): r for r in E["F1"] if r["encoding"] == "single:rgb"}
-        names = list(dict.fromkeys(r["encoding"] for r in E["F1"]))
+        fb = {(r["capture"], 0.0): r for r in E["F1b"] if r["encoding"] == "single:rgb"}
+        names = list(dict.fromkeys(r["encoding"] for r in E["F1b"]))
         for bg in ("monitor", "dark", "textured", "kitchen"):
-            rows = [r for r in E["F1"] if r["background"] == bg]
+            rows = [r for r in E["F1b"] if r["background"] == bg]
             if rows:
                 md += paired_table(rows, fb, names, METRICS, f"F1, {bg} lighting (Δ vs single:rgb)")
-    FV = load(out / "fusion_multiview.jsonl")
+    FV = load(out / "fusion_multiview_v2.jsonl")  # v1: alignment bug, ignored
     if FV:
         md.append("\n## F7: multi-view fusion (Δ vs single:rgb)")
         for r in FV:

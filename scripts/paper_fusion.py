@@ -40,9 +40,14 @@ F1_GLOBS = ["main/*_monitor/glass_*", "main/*_dark/glass_*", "main/*_textured/gl
 
 
 def align(z, z_ref, m):
-    """Least-squares scale + shift of z onto z_ref over mask m."""
+    """Scale + shift of z onto z_ref over mask m, with the scale kept POSITIVE. Plain least squares
+    returns a negative scale when the two runs disagree, which turns the depth map upside down
+    (this silently flipped ~2% of rows in the first F1 run). Fallback: match mean and spread."""
     A = np.stack([z[m], np.ones(m.sum())], 1)
     (s, t), *_ = np.linalg.lstsq(A, z_ref[m], rcond=None)
+    if not s > 0:
+        s = np.std(z_ref[m]) / max(np.std(z[m]), 1e-12)
+        t = np.mean(z_ref[m]) - s * np.mean(z[m])
     return s * z + t
 
 
@@ -71,11 +76,11 @@ def fuse_all(runs: dict, G: np.ndarray) -> dict:
 def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
     res = out / "results.jsonl"
     caps = sorted({c for g in F1_GLOBS for c in root.glob(g) if find(c, "meta.json").exists()})
-    print(f"== F1: {len(caps)} captures", flush=True)
+    print(f"== F1b: {len(caps)} captures", flush=True)
     t0, n = time.time(), 0
     for cap in caps:
         info = capture_info(cap, root)
-        if (("F1", info["capture"], "conf:glare_only+hsv_tint", 0.0)) in done:
+        if (("F1b", info["capture"], "conf:glare_only+hsv_tint", 0.0)) in done:
             continue
         S = np.load(find(cap, "stokes.npz"))["S"].astype(np.float64)
         g = dict(np.load(find(cap, "gt.npz"))); g["mask"] = g["mask"].astype(bool)
@@ -98,7 +103,7 @@ def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
             fused[f"joint:{a}+{b}@conf"] = (ca * za + cb * zb) / np.maximum(ca + cb, 1e-9)
         with res.open("a") as f:
             for name, z in fused.items():
-                row = {"exp": "F1", **info, "encoding": name, "noise": 0.0, **score(depth_to_pred(z, K), g)}
+                row = {"exp": "F1b", **info, "encoding": name, "noise": 0.0, **score(depth_to_pred(z, K), g)}
                 f.write(json.dumps(row) + "\n")
         n += 1
         print(f"F1 {info['capture']}  ({(time.time() - t0) / n:.1f}s/capture)", flush=True)
@@ -126,7 +131,7 @@ def world_points(depth, E, K):
 
 
 def run_f7(args, root, out, run_vggt_multi):
-    res = out / "fusion_multiview.jsonl"
+    res = out / "fusion_multiview_v2.jsonl"  # v1 had the negative-scale alignment bug
     done = {(r["set"], r["encoding"]) for r in map(json.loads, res.read_text().splitlines())} if res.exists() else set()
     sets = discover_sets(root, ("_monitor", "_textured", "_kitchen"))
     print(f"== F7: {len(sets)} sets", flush=True)
