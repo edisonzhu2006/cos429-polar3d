@@ -1,8 +1,10 @@
 # GenAI: written together with GenAI.
-"""Checks that need neither Mitsuba nor a GPU: blocked softbox views."""
+"""Checks that need neither Mitsuba nor a GPU: blocked softbox views and sign-aware alignment."""
 import numpy as np
 
+from polar3d.eval import align_scale_shift
 from polar3d.mitsuba_render import SceneConfig, row_blocked, softbox_blocked_fraction, softbox_view_blocked
+from polar3d.models import align_positive_scale
 
 
 def test_softbox_blocks_the_known_views():
@@ -24,3 +26,15 @@ def test_row_blocked_only_affects_softbox_lit_lab_rows():
     # multi-view set rows have no azimuth: blocked if any view of the arc is
     assert row_blocked({"background": "dark", "el": 35.0}) and not row_blocked({"background": "dark", "el": 65.0})
     assert row_blocked({"background": "textured", "el": 50.0}) and not row_blocked({"background": "textured", "el": 20.0})
+
+
+def test_positive_alignment_keeps_an_inverted_prediction_inverted():
+    rng = np.random.default_rng(0)
+    gt = rng.uniform(1.0, 2.0, (16, 16))
+    mask = np.ones_like(gt, bool)
+    inverted = -3.0 * gt + 5.0 + 0.01 * rng.normal(size=gt.shape)
+    r = lambda a: np.corrcoef(a[mask], gt[mask])[0, 1]
+    assert r(align_scale_shift(inverted, gt, mask)) > 0.99
+    assert r(align_positive_scale(inverted, gt, mask)) < -0.99
+    good = 2.0 * gt - 1.0
+    assert np.allclose(align_positive_scale(good, gt, mask), gt)

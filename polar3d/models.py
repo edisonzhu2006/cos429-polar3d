@@ -82,6 +82,21 @@ def run_model(name: str, image: np.ndarray, device: str | None = None) -> dict:
     raise ValueError(name)
 
 
+# Decision: disparity is fitted with a positive scale, so an inverted disparity map scores as inverted
+# (negative r) like an inverted depth map from the other models. A plain least-squares fit returns a
+# negative scale for it, which turns it the right way up before scoring.
+def align_positive_scale(pred: np.ndarray, gt: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Least-squares scale and shift of ``pred`` onto ``gt`` over ``mask``; if the scale comes out
+    negative, match mean and standard deviation instead, so the sign is kept."""
+    m = mask & np.isfinite(pred) & np.isfinite(gt)
+    A = np.stack([pred[m], np.ones(m.sum())], axis=1)
+    (s, t), *_ = np.linalg.lstsq(A, gt[m], rcond=None)
+    if not s > 0:
+        s = np.std(gt[m]) / max(np.std(pred[m]), 1e-12)
+        t = np.mean(gt[m]) - s * np.mean(pred[m])
+    return s * pred + t
+
+
 def score_any(pred: dict, gt: dict) -> dict:
     """Score a `run_model` prediction against ground truth from `render_gt`.
 
@@ -96,7 +111,7 @@ def score_any(pred: dict, gt: dict) -> dict:
     if "disparity" in pred:
         # Affine-invariant disparity can only be compared after fitting scale+shift in
         # inverse-depth space; outside the mask GT depth is nan, so use 1.0 as a dummy.
-        d = align_scale_shift(pred["disparity"], 1.0 / np.where(m, gt["depth"], 1.0), m)
+        d = align_positive_scale(pred["disparity"], 1.0 / np.where(m, gt["depth"], 1.0), m)
         # Clip to keep depth bounded where the aligned disparity goes to or below zero.
         z = 1.0 / np.clip(d, 1e-3, None)
     else:
