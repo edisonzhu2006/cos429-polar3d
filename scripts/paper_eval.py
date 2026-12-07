@@ -39,6 +39,7 @@ import numpy as np
 from polar3d.eval import align_scale_shift, depth_metrics, normal_metrics
 from polar3d.inputs import _to_srgb
 from polar3d.io import aolp_to_rgb, save_image
+from polar3d.mitsuba_render import row_blocked
 from polar3d.polarization import aolp, collapse_channels, dolp, stokes_from_four
 
 
@@ -237,6 +238,8 @@ def main():
         t0, n_new = time.time(), 0
         for cap in caps:
             info = capture_info(cap, root)
+            if row_blocked(info):
+                continue
             todo = [(e, s) for s in noises for e in encs if (exp, info["capture"], e, s) not in done]
             if not todo:
                 continue

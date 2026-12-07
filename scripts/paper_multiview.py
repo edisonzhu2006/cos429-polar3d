@@ -25,7 +25,7 @@ import numpy as np
 
 from paper_eval import MAIN, VIS, encode
 from polar3d.eval import unproject_depth
-from polar3d.mitsuba_render import SceneConfig, camera_frame
+from polar3d.mitsuba_render import SceneConfig, camera_frame, softbox_view_blocked
 
 # lab orbit grid: monitor/dark sets use all 5 azimuths at each elevation
 AZ = (-60, -30, 0, 30, 60)
@@ -89,6 +89,8 @@ def discover_sets(root: Path, kinds=("_monitor", "_dark", "_textured", "_kitchen
             continue
         az, els = ((-30, 0, 30), (20, 35, 50)) if scene.name.endswith("_textured") else (AZ, EL)
         for el in els:
+            if not scene.name.endswith("_monitor") and any(softbox_view_blocked(a, el) for a in az):
+                continue
             caps = [scene / f"glass_v000_az{a:+d}_el{el}" for a in az]
             if all((c / "stokes.npz").exists() for c in caps):
                 sets.append((f"{scene.name}/glass_el{el}", caps))

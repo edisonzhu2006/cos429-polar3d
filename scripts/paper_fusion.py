@@ -29,6 +29,7 @@ import numpy as np
 from paper_eval import _gate, capture_info, encode, find, score
 from paper_multiview import discover_sets, gt_world, rot_deg, umeyama
 from polar3d.eval import normals_from_points, unproject_depth
+from polar3d.mitsuba_render import row_blocked
 from polar3d.polarization import collapse_channels, dolp
 
 SRC = ["rgb", "glare_only", "hsv_tint", "int_aolp_hsv"]
@@ -84,6 +85,8 @@ def run_f1(args, root, out, done, run_vggt, run_vggt_multi):
     t0, n = time.time(), 0
     for cap in caps:
         info = capture_info(cap, root)
+        if row_blocked(info):
+            continue
         if (("F1b", info["capture"], "conf:glare_only+hsv_tint", 0.0)) in done:
             continue
         S = np.load(find(cap, "stokes.npz"))["S"].astype(np.float64)

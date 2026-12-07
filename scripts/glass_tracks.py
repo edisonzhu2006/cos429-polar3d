@@ -478,7 +478,10 @@ def load_rows(out: Path) -> dict:
     """Load per_query.csv and add a flat/curved shape "group" column."""
     t = read_table(out / "per_query.csv")
     t["group"] = np.where(np.isin(t["shape"], CURVED_EXCLUDE), "flat", "curved").astype(object)
-    return t
+    from polar3d.mitsuba_render import softbox_view_blocked
+    hidden = {(a, e) for a in set(t["view_az"].tolist()) for e in set(t["el"].tolist()) if softbox_view_blocked(a, e)}
+    keep = np.array([l == "monitor" or (a, e) not in hidden for l, a, e in zip(t["light"], t["view_az"].tolist(), t["el"].tolist())])
+    return sub(t, keep)
 
 
 def boot_ci(x, n=10000, seed=0):

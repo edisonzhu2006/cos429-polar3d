@@ -28,7 +28,8 @@ from pathlib import Path
 import numpy as np
 
 from polar3d.io import save_image
-from polar3d.mitsuba_render import SHAPES, SceneConfig, init_mitsuba, polarizer_images, render_gt, render_stokes
+from polar3d.mitsuba_render import (SHAPES, SceneConfig, init_mitsuba, polarizer_images, render_gt, render_stokes,
+                                    softbox_blocked_fraction)
 
 
 def linear_to_srgb(x):
@@ -108,6 +109,10 @@ def main():
                                                   background=bg, rotation_deg=view, size=args.size, spp=args.spp,
                                                   camera_azimuth_deg=az, elevation_deg=el,
                                                   light=args.light, light_pol_deg=L)
+                                blocked = softbox_blocked_fraction(cfg)
+                                if blocked > 0:
+                                    print(f"skip {scene_dir} {mat} az{az:+g} el{el:g}: softbox hides {blocked:.0%} of the view", flush=True)
+                                    continue
                                 t0 = time.time()
                                 # Render and noise seed is the material index.
                                 S = render_stokes(mi, cfg, seed=i)

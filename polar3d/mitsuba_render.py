@@ -570,7 +570,7 @@ def build_scene(mi, cfg: SceneConfig, object_only: bool = False):
         scene["backdrop"] = {"type": "rectangle", "to_world": T().translate([0, 2, -1.2]).scale(4),
                              "bsdf": {"type": "diffuse", "reflectance": tex}}
         scene["softbox"] = {"type": "rectangle",
-                            "to_world": T().look_at(origin=[-2.0, 1.8, 1.2], target=[0, 0.4, 0], up=[0, 1, 0]).scale(1.2),
+                            "to_world": T().look_at(origin=list(SOFTBOX_ORIGIN), target=list(SOFTBOX_TARGET), up=[0, 1, 0]).scale(SOFTBOX_HALF),
                             "emitter": {"type": "area", "radiance": {"type": "rgb", "value": cfg.light_radiance}}}
         scene["ambient"] = {"type": "constant", "radiance": {"type": "rgb", "value": 0.03}}
     scene["integrator"] = {"type": "stokes", "integrator": {"type": "path", "max_depth": 16}}
@@ -584,6 +584,54 @@ def camera_frame(cfg: SceneConfig):
     r = np.cross(f, up); r /= np.linalg.norm(r)
     d = np.cross(f, r)
     return o, r, d, f
+
+
+# Decision: the softbox panel sits inside the camera orbit (2.7 vs 3.2 units from the target), so cameras
+# behind it see only its unlit back. The panel stays where the dataset was rendered and those views are
+# skipped (softbox_blocked_fraction), instead of moving it, so existing captures remain reproducible.
+SOFTBOX_ORIGIN = (-2.0, 1.8, 1.2)
+SOFTBOX_TARGET = (0.0, 0.4, 0.0)
+SOFTBOX_HALF = 1.2
+ARC_AZ = {"dark": (-60, -30, 0, 30, 60), "textured": (-30, 0, 30)}
+
+
+def softbox_blocked_fraction(cfg: SceneConfig, n: int = 96) -> float:
+    """Fraction of the image in which the softbox panel hides the scene (0 for other lighting)."""
+    if cfg.scene != "lab" or cfg.light != "softbox":
+        return 0.0
+    o, right, down, fwd = camera_frame(cfg)
+    c = np.array(SOFTBOX_ORIGIN)
+    nrm = np.array(SOFTBOX_TARGET) - c
+    nrm /= np.linalg.norm(nrm)
+    ex = np.cross([0.0, 1.0, 0.0], nrm)
+    ex /= np.linalg.norm(ex)
+    ey = np.cross(nrm, ex)
+    u = (np.arange(n) + 0.5) / n * 2 - 1
+    uu, vv = np.meshgrid(u, u)
+    k = np.tan(np.radians(cfg.fov) / 2)
+    d = fwd + k * (uu[..., None] * right + vv[..., None] * down)
+    denom = d @ nrm
+    t = ((c - o) @ nrm) / np.where(np.abs(denom) < 1e-12, np.nan, denom)
+    q = o + t[..., None] * d - c
+    hit = (t > 0) & (np.abs(q @ ex) <= SOFTBOX_HALF) & (np.abs(q @ ey) <= SOFTBOX_HALF)
+    return float(hit.mean())
+
+
+def softbox_view_blocked(az: float, el: float) -> bool:
+    """True if the softbox panel hides any part of the view from this camera azimuth/elevation."""
+    return softbox_blocked_fraction(SceneConfig(camera_azimuth_deg=float(az), elevation_deg=float(el), light="softbox")) > 0
+
+
+def row_blocked(r: dict) -> bool:
+    """True for a results row from a softbox-lit lab scene whose view the panel hides.
+
+    Rows of a multi-view set carry no azimuth; they are blocked if any view of the set's arc is.
+    """
+    bg = r.get("background")
+    if bg not in ARC_AZ:
+        return False
+    azs = [r["az"]] if "az" in r else ARC_AZ[bg]
+    return any(softbox_view_blocked(a, r["el"]) for a in azs)
 
 
 def intrinsics(cfg: SceneConfig) -> np.ndarray:

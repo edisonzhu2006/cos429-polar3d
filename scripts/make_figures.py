@@ -25,6 +25,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from polar3d.mitsuba_render import row_blocked
+
 ORIG9 = ["sphere", "cube", "cup", "cylinder", "bottle", "bowl", "vase", "flask", "wineglass"]
 COLOR = {"rgb": "#8a8a86", "glare_only": "#eb6834", "int_aolp_hsv": "#2a78d6", "hsv_tint": "#008300",
          "int_aolp_cos_sin": "#eda100", "aolp_only": "#e87ba4", "int_aolp_hsv_dolp": "#1baf7a"}
@@ -45,7 +47,8 @@ plt.rcParams.update({"font.size": 8, "axes.edgecolor": MUTED, "axes.labelcolor":
 def load(p):
     """Rows of a JSONL file, or [] if it does not exist yet."""
     p = Path(p)
-    return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+    rows = [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+    return [r for r in rows if not row_blocked(r)]
 
 
 def tag(rows):
@@ -146,7 +149,7 @@ def main():
         bars(axs[0], g, MAIN, "depth_pearson_r", lambda x: x, "depth Pearson r  (higher = better)")
         bars(axs[1], g, MAIN, "normal_mean_deg", lambda x: x, "normal error, deg  (lower = better)")
         axs[0].set_ylim(0, 1); axs[0].legend(ncol=3, fontsize=7, loc="upper right", bbox_to_anchor=(2.2, 1.25))
-        fig.suptitle("E1  Glass, 9 objects × 25 views (VGGT)", y=1.12, fontsize=9, fontweight="bold")
+        fig.suptitle("E1  Glass, 9 objects, 25 views backlit and 19 softbox (VGGT)", y=1.12, fontsize=9, fontweight="bold")
         save(fig, out, "fig02_E1_main", made)
         fig, ax = plt.subplots(figsize=(3.6, 2.4))
         els = sorted({r["el"] for r in E["E1"]})
